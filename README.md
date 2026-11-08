@@ -1,4 +1,4 @@
-# Recovery Tools
+# Info
 
 Local extraction tools for cryptowallets and password managers.
 
@@ -8,14 +8,11 @@ The repository contains extraction tools only. Anviled’s password recovery eng
 
 ## Security
 
-The extractors run locally, work offline, and do not transmit data. They read the source files without modifying them and display the result in the terminal and a local `.txt` file.
+The extractors run locally, work offline, and do not transmit data. They read local wallet files without modifying them and display the result in the terminal and in a .txt file saved in the current directory.
 
 Wallet extractors retain only the verification material needed to check password candidates. The exported data does not allow recovery of the wallet’s seed phrase or private keys, even after the password is found.
 
-Each extractor’s README describes the exported fields and any format-specific requirements.
-
-
-## Available tools
+## Recovery Tools
 
 | Category | Directory |
 | --- | --- |
@@ -29,19 +26,14 @@ Each application has its own directory containing the extractor source code, ins
 1. Download this repository using **Code → Download ZIP**.
 2. Extract the archive.
 3. Open the directory for your wallet or password manager.
-4. Follow its README to install Python dependencies and run the extractor.
+4. Follow its README.md to install Python dependencies and run the extractor.
 5. Copy the result from the terminal or use the generated `.txt` file.
 
-Windows and macOS are supported. Python is required; additional dependencies vary by extractor. Downloading Python and installing dependencies may require an internet connection.
-
-### Extraction modes
-
-- **Automatic:** detects the operating system and searches the application’s standard storage locations.
-- **Manual:** lets you select the relevant file or storage directory.
+Windows and macOS are supported. Python is required; additional dependencies vary by extractor.
 
 ## Using the result
 
-Check the extractor’s README for output compatibility. Do not assume that every exported hash can be used with a standard Hashcat installation.
+Not every exported hash is supported by an official hash mode. Check the extractor’s README for output compatibility.
 
 For recovery assistance from Anviled, follow the appropriate submission guide:
 
