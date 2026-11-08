@@ -1,4 +1,4 @@
-# Info
+# Overview
 
 This repository contains Python scripts that extract limited verification data for password recovery using compatible [hashcat](https://github.com/hashcat/hashcat) hash modes or Anviled’s recovery tooling.
 
@@ -10,7 +10,7 @@ The extractors run locally, work offline, and do not transmit data. They read lo
 
 Wallet extractors keep only the data needed to test password candidates. Your seed phrase and private keys cannot be recovered from this data.
 
-## Tools
+## Available extractors
 
 | Category | Directory |
 | --- | --- |
@@ -29,7 +29,7 @@ Each application has its own directory containing the extractor source code, ins
 
 Windows and macOS are supported. Python is required; additional dependencies vary by extractor.
 
-## Result
+## Using the extracted hash
 
 Not every exported hash is supported by an official hashcat mode. Check the extractor’s README for output compatibility.
 
