@@ -1,7 +1,8 @@
 # Info
 
 This repository contains Python scripts that extract limited verification data for password recovery using compatible [hashcat](https://github.com/hashcat/hashcat) hash modes or Anviled’s recovery tooling.
-The repository contains extraction tools only. Anviled’s password recovery engines and custom Hashcat modules are not included.
+
+The repository contains extraction tools only. Anviled’s custom hashcat modules are not included.
 
 ## Security
 
@@ -14,7 +15,7 @@ Wallet extractors retain only the verification material needed to check password
 | Category | Directory |
 | --- | --- |
 | Cryptowallets | [Wallet extractors](wallets/) |
-| Password managers | [Password manager extractors](password-managers/) |
+| Password managers | [Password Manager extractors](password-managers/) |
 
 Each application has its own directory containing the extractor source code, instructions, and dependency requirements.
 
