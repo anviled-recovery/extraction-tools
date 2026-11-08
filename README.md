@@ -8,7 +8,7 @@ The repository contains extraction tools only. Anviled’s custom hashcat module
 
 The extractors run locally, work offline, and do not transmit data. They read local wallet files without modifying them and display the result in the terminal and in a .txt file saved in the current directory.
 
-Wallet extractors retain only the verification material needed to check password candidates. The exported data does not allow recovery of the wallet’s seed phrase or private keys, even after the password is found.
+Wallet extractors keep only the data needed to test password candidates. Your seed phrase and private keys cannot be recovered from this data.
 
 ## Recovery Tools
 
