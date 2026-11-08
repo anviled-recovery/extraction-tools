@@ -29,9 +29,9 @@ Each application has its own directory containing the extractor source code, ins
 
 Windows and macOS are supported. Python is required; additional dependencies vary by extractor.
 
-## Using the result
+## Result
 
-Not every exported hash is supported by an official hash mode. Check the extractor’s README for output compatibility.
+Not every exported hash is supported by an official hashcat mode. Check the extractor’s README for output compatibility.
 
 For recovery assistance from Anviled, follow the appropriate submission guide:
 
