@@ -1,6 +1,6 @@
 # Recovery Tools
 
-Local extraction tools for cryptocurrency wallets and password managers.
+Local extraction tools for cryptowallets and password managers.
 
 This repository contains Python scripts that extract limited verification data for password recovery. Most output formats are intended for Anviled’s recovery tooling. Compatibility with standard Hashcat releases is documented for individual extractors.
 
@@ -19,7 +19,7 @@ Each extractor’s README describes the exported fields and any format-specific 
 
 | Category | Directory |
 | --- | --- |
-| Cryptocurrency wallets | [Wallet extractors](wallets/) |
+| Cryptowallets | [Wallet extractors](wallets/) |
 | Password managers | [Password manager extractors](password-managers/) |
 
 Each application has its own directory containing the extractor source code, instructions, and dependency requirements.
