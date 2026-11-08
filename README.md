@@ -10,7 +10,7 @@ The extractors run locally, work offline, and do not transmit data. They read lo
 
 Wallet extractors keep only the data needed to test password candidates. Your seed phrase and private keys cannot be recovered from this data.
 
-## Recovery Tools
+## Tools
 
 | Category | Directory |
 | --- | --- |
