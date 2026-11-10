@@ -35,8 +35,8 @@ Not every exported hash is supported by an official hashcat mode. Check the extr
 
 For recovery assistance from Anviled, follow the appropriate submission guide:
 
-- [Wallet recovery inquiry](docs/wallet-recovery-inquiry.md)
-- [Password manager recovery inquiry](docs/password-manager-recovery-inquiry.md)
+- [Wallet recovery inquiry](inquiries/wallet-recovery.md)
+- [Password manager recovery inquiry](inquiries/password-manager-recovery.md)
 
 If your wallet is not listed or extraction fails, contact us. For an initial wallet inquiry without an extracted hash, omit the "Hash" and "Password guesses" fields.
 
