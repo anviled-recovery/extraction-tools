@@ -2,7 +2,7 @@
 
 This repository contains Python scripts that extract limited verification data for password recovery using compatible [hashcat](https://github.com/hashcat/hashcat) modes or Anviled’s recovery tooling.
 
-The repository contains extraction tools only. Custom hashcat modules are not included.
+Custom hashcat modules are not included.
 
 ## Security
 
