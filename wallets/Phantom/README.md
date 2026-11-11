@@ -1,1 +1,60 @@
+# Phantom extractor
 
+Extracts the encrypted **master key** of a local Phantom wallet.
+
+## How Phantom protects your wallet
+
+In newer versions, Phantom uses a two-layer scheme:
+
+1. Your **password** encrypts the **master key** (`phantom-labs.encryption.encryptionKey`).
+2. The **master key** encrypts the wallet's secrets (seed phrases, private keys).
+
+Only the first layer is bound to your password — so only the encrypted master key is needed for password recovery, and it is all this extractor reads. Vault items (`ed.`/`seed.` blobs) are bound to the master key, not to your password, and are never extracted.
+
+**Legacy vaults (2021-2022)** used direct seed encryption instead. For those, the extractor emits **only the first 16 bytes of the encrypted vault** — enough to test password candidates, never enough to contain your seed phrase.
+
+## What it does
+
+- Works with **any Chromium-based browser** — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, and others — and with **Firefox**.
+- Detects all vault eras and emits the matching hash notation:
+  - **scrypt** (current): `$phantom$4096$8$1$<salt>$<nonce>$<encrypted>` (base58 fields)
+  - **pbkdf2 master-key** (2022-2023): `$phantom$<salt>$<nonce>$<encrypted>` (base64 fields)
+  - **pbkdf2 direct / legacy** (2021-2022): `$phantom$<salt>$<nonce>$<first 16 bytes of the encrypted vault>` (base64, truncated)
+- Copies the vault folder to a temporary directory before reading — your browser data is never modified.
+- Runs fully offline and transmits nothing.
+- Supports Windows or macOS
+
+## Requirements
+
+- Python 3.8 or newer ([python.org/downloads](https://www.python.org/downloads/)). On Windows, enable **"Add python.exe to PATH"** during installation.
+
+## Usage
+
+1. Close all browsers (a running browser may lock its vault files).
+2. Open a terminal in this directory and run:
+
+   ```
+   python extractor.py
+   ```
+
+3. Choose a mode with the up/down arrow keys and press Enter (**Auto** is recommended).
+4. **Auto**: pick the browser, then the profile. **Manual**: a folder-selection window opens — pick the folder containing the LevelDB files (`...\Local Extension Settings\bfnaelmomeimhlpmgjnjophhpkkoljpa`).
+5. The hash line(s) are printed in the terminal and saved to `phantom-hash.txt` next to the script.
+6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
+
+## Troubleshooting
+
+- **"No Phantom installations detected"** — Phantom must have been installed and used in a browser profile on this machine. If it lives in a portable or unusual browser, run again and choose **Manual**.
+- **"No master-key wrappers could be read"** — close every browser and run again. If it still fails, contact us for manual extraction guidance.
+- **Multiple hash lines found** — normal if the password was ever changed or Phantom was reinstalled; each unique master-key wrapper is printed. If unsure, send all of them.
+
+## Support flags
+
+Usually not needed — for guided support sessions only:
+
+| Flag | Effect |
+| --- | --- |
+| `--dir PATH` | Scan a specific vault folder, skip the menu |
+| `--all` | Extract from every detected installation without prompting |
+| `--output FILE` | Save the result to a custom file |
+| `--self-test` | Verify the output format |

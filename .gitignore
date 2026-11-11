@@ -26,4 +26,4 @@ htmlcov/
 Thumbs.db
 
 # Extractor output artifacts
-metamask-hash.txt
+*-hash.txt
