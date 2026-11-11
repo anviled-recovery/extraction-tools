@@ -1,4 +1,4 @@
-# MetaMask extractor
+# <img width="28" height="28" alt="MetaMask_Fox svg" src="https://github.com/user-attachments/assets/8c950003-443e-407f-8114-530f5754067d" /> MetaMask extractor
 
 Extracts a `$metamask-short$` hash from the local MetaMask vault. Compatible with **hashcat mode 37240**.
 
