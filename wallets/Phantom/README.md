@@ -1,4 +1,4 @@
-# Phantom extractor
+# <img width="37" height="28" alt="phantom_wallet_03cd41d63d(2)" src="https://github.com/user-attachments/assets/c9fae2c4-727c-4837-908b-b984c603faeb" /> Phantom extractor
 
 Extracts the encrypted **master key** of a local Phantom wallet.
 
