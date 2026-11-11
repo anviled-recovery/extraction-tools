@@ -39,7 +39,7 @@ Only the first layer is bound to your password — so only the encrypted master 
 
 3. Choose a mode with the up/down arrow keys and press Enter (**Auto** is recommended).
 4. **Auto**: pick the browser, then the profile. **Manual**: a folder-selection window opens — pick the folder containing the LevelDB files (`...\Local Extension Settings\bfnaelmomeimhlpmgjnjophhpkkoljpa`).
-5. The hash line(s) are printed in the terminal and saved to `phantom-hash.txt` next to the script.
+5. The hash line(s) are printed in the terminal and saved to `phantom-hash.txt` next to the script. Each hash is also labeled with its `[Mode]` for the cracking cluster (scrypt: 90011, pbkdf2 master-key: 90012, legacy direct: 90013).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

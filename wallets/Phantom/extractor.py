@@ -1455,8 +1455,15 @@ def main():
         if h in seen:
             continue
         seen.add(h)
+        if wrapper["kdf"] == "scrypt":
+            mode = 90011
+        elif wrapper.get("direct"):
+            mode = 90013
+        else:
+            mode = 90012
         box.append("[Directory] %s" % label)
         box.append("[Hash] %s" % h)
+        box.append("[Mode] %d" % mode)
         box.append("")
         lines.append(h)
 
