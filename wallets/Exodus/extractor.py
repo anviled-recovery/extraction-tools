@@ -431,7 +431,7 @@ def format_wallet_option(f):
             return '%s (backup %s)' % (label, ddmmyy)
         except IndexError:
             pass
-    return '%s (%s)' % (label, os.path.basename(d))
+    return '%s (main)' % label
 
 
 def interactive_auto(files):
