@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="Exodus_symbol(1)" src="https://github.com/user-attachments/assets/b30416ef-ad7a-4104-a4be-440b01dba585" />.    Exodus extractor
+# <img width="28" height="28" alt="Exodus_symbol(1)" src="https://github.com/user-attachments/assets/b30416ef-ad7a-4104-a4be-440b01dba585" />     Exodus extractor
 
 Extracts an `EXODUS:...` hash from a local Exodus wallet (`.seco` files). Compatible with **hashcat mode 28200** (`Exodus Desktop Wallet (scrypt)`).
 
