@@ -77,7 +77,3 @@ Usually not needed — for guided support sessions only:
 | `--output FILE` | Save the result to a custom file |
 | `--stock` | For fully-encrypted files emit the LEGACY stock-hashcat `$electrum$4`/`$electrum$5` (modes 21700/21800) instead of `$electrum$6`. **Warning:** these contain (large parts of) the encrypted wallet file itself — use only if you need stock hashcat/JtR compatibility and accept that |
 | `--self-test` | Verify the output format |
-
-## Security
-
-**Never send the wallet file itself.** The wallet file contains your encrypted keys; the hash contains only a small verification fragment needed to test password candidates. The extracted fragment cannot be used to recover your seed phrase or private keys — for fully-encrypted files (`$electrum$6`) it does not contain *any* part of them, not even in encrypted form.
