@@ -69,18 +69,60 @@ def candidate_wallet_dirs():
     return [d for d in dirs if os.path.isdir(d)]
 
 
-def find_seco_files():
-    """All *.seco files inside the candidate dirs (newest first)."""
+def candidate_backup_dirs():
+    """Snapshot dirs: <Exodus root>/backups/wallet/<timestamp>/exodus.wallet."""
     out = []
-    for d in candidate_wallet_dirs():
+    for live in candidate_wallet_dirs():
+        root = os.path.dirname(live)  # the Exodus app-data root
+        backups = os.path.join(root, "backups", "wallet")
+        if not os.path.isdir(backups):
+            continue
         try:
-            for name in os.listdir(d):
-                if name.lower().endswith(".seco"):
-                    out.append({"path": os.path.join(d, name), "dir": d})
+            for snap in os.listdir(backups):
+                wd = os.path.join(backups, snap, "exodus.wallet")
+                if os.path.isdir(wd):
+                    out.append(wd)
         except OSError:
             continue
-    out.sort(key=lambda f: -os.path.getmtime(f["path"]))
     return out
+
+
+def _seco_files_in(d):
+    """.seco files in one dir that carry the SECO magic -> (files, skipped)."""
+    files, skipped = [], 0
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return files, skipped
+    for name in names:
+        if not name.lower().endswith(".seco"):
+            continue
+        full = os.path.join(d, name)
+        try:
+            with open(full, "rb") as f:
+                magic = f.read(4)
+        except OSError:
+            skipped += 1
+            continue
+        if magic == MAGIC:
+            files.append({"path": full, "dir": d})
+        else:
+            skipped += 1
+    return files, skipped
+
+
+def find_seco_files():
+    """Live + backup .seco files (newest first) -> (files, skipped_count).
+
+    Old backups (before ~mid-2026) are whole-file-encrypted copies of the
+    container, not plain SECO containers — counted as skipped."""
+    out, skipped = [], 0
+    for d in candidate_wallet_dirs() + candidate_backup_dirs():
+        files, skip = _seco_files_in(d)
+        out.extend(files)
+        skipped += skip
+    out.sort(key=lambda f: -os.path.getmtime(f["path"]))
+    return out, skipped
 
 
 # ---------------------------------------------------------------- extraction
@@ -377,8 +419,12 @@ def prompt_choice(title, options, default=0):
 
 def format_wallet_option(f):
     label = os.path.basename(f["path"])
-    parent = os.path.basename(f["dir"].rstrip("/\\"))
-    return '%s (%s)' % (label, parent)
+    d = f["dir"]
+    # backups\wallet\<timestamp>\exodus.wallet -> show the snapshot timestamp
+    parts = d.replace("\\", "/").rstrip("/").split("/")
+    if len(parts) >= 3 and parts[-3:-1] == ["backups", "wallet"]:
+        return '%s (backup %s)' % (label, parts[-1])
+    return '%s (%s)' % (label, os.path.basename(d))
 
 
 def interactive_auto(files):
@@ -498,15 +544,17 @@ def self_test():
 # ---------------------------------------------------------------- main
 
 def _targets_from_path(path):
-    """--dir PATH: a single .seco file or a directory of them -> list|None."""
+    """--dir PATH: a single .seco file, a directory, or a tree of them."""
     if os.path.isfile(path):
         return [{"path": path, "dir": os.path.dirname(os.path.abspath(path))}]
     if os.path.isdir(path):
         out = []
-        for name in sorted(os.listdir(path)):
-            full = os.path.join(path, name)
-            if os.path.isfile(full) and name.lower().endswith(".seco"):
-                out.append({"path": full, "dir": path})
+        for dirpath, _, files in os.walk(path):
+            for name in sorted(files):
+                if name.lower().endswith(".seco"):
+                    out.append({"path": os.path.join(dirpath, name),
+                                "dir": dirpath})
+        out.sort(key=lambda f: -os.path.getmtime(f["path"]))
         return out
     return None
 
@@ -538,6 +586,7 @@ def main():
         return 0
 
     targets = None
+    skipped = 0
     if args.dir:
         targets = _targets_from_path(args.dir)
         if targets is None:
@@ -548,7 +597,7 @@ def main():
             print("No .seco files found in %s." % args.dir)
             return 1
     elif args.all:
-        targets = find_seco_files()
+        targets, skipped = find_seco_files()
         if not targets:
             print("No Exodus wallets detected on this machine.")
             return 1
@@ -567,7 +616,7 @@ def main():
                 print("No .seco files found in %s." % path)
                 return 1
         else:
-            targets = find_seco_files()
+            targets, skipped = find_seco_files()
             if not targets:
                 print("No Exodus wallets detected on this machine.")
                 print("If Exodus is installed portable or in an unusual "
@@ -594,6 +643,10 @@ def main():
         sys.stdout.write("\x1b[%dA" % scan_rows + "\x1b[J")
     for n in notes:
         print("note: %s" % n, file=sys.stderr)
+    if skipped:
+        print("note: %d backup file(s) skipped — they are whole-file-encrypted "
+              "copies, not crackable containers; only SECO containers are "
+              "used" % skipped, file=sys.stderr)
 
     if not all_hashes:
         print("\nNo crackable hash could be extracted from the scanned "

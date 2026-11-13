@@ -11,7 +11,8 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 
 ## What it does
 
-- Finds `seed.seco` / `storage.seco` automatically (`%APPDATA%\Exodus\exodus.wallet`, `~/Library/Application Support/Exodus/exodus.wallet`, `~/.config/Exodus/exodus.wallet`).
+- Finds `seed.seco` / `storage.seco` automatically — both the live wallet (`%APPDATA%\Exodus\exodus.wallet`, `~/Library/Application Support/Exodus/exodus.wallet`, `~/.config/Exodus/exodus.wallet`) **and every backup snapshot** under `<Exodus root>/backups/wallet/<timestamp>/exodus.wallet/`. Backups are valuable: they are encrypted with the password that was set at backup time, so an older password you still half-remember can be the way in.
+- `seed.seco` is the file that always holds the seed. `storage.seco` (app storage) and `twofactor*.seco` (2FA secret) hold no seed, but their hashes test the same password — send them all.
 - Validates the container's **SHA-256 checksum** before extracting — corrupted files are rejected with a clear note.
 - Interactive menu: no command-line knowledge needed.
 - Reads wallet files **read-only** and never modifies them. Works fully offline and transmits nothing.
@@ -54,6 +55,7 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 - **"No Exodus wallets detected"** — Exodus must have been used on this machine. If it's a portable or unusual install, run again and choose **Manual**.
 - **"file corrupted — checksum validation failed"** — the `.seco` file is damaged (partial copy, disk issue). If you have a backup of the file, try it; otherwise contact us.
 - **"not a .seco file (bad magic)" / "unsupported container type"** — that file is not an Exodus secure container; make sure you picked `seed.seco` or `storage.seco` from the `exodus.wallet` folder.
+- **"backup file(s) skipped — whole-file-encrypted copies"** — backups written by older Exodus versions (roughly before mid-2026) are encrypted as a whole with the wallet's own key, so they are not crackable containers on their own; the extractor uses only the readable SECO containers (the live wallet and recent backups).
 - **"unsupported cipher"** — a newer/older Exodus container layout than `seco-v0-scrypt-aes` — contact us; we'll guide you through a manual extraction.
 
 ## Support flags
