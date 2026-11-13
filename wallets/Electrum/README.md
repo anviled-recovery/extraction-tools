@@ -73,6 +73,7 @@ Usually not needed — for guided support sessions only:
 | `--dir PATH` | Scan a specific wallet file or directory, skip the menu |
 | `--all` | Extract from every detected wallet without prompting |
 | `--output FILE` | Save the result to a custom file |
+| `--stock` | For fully-encrypted files emit the LEGACY stock-hashcat `$electrum$4`/`$electrum$5` (modes 21700/21800) instead of `$electrum$6`. **Warning:** these contain (large parts of) the encrypted wallet file itself — use only if you need stock hashcat/JtR compatibility and accept that |
 | `--self-test` | Verify the output format |
 
 ## Security

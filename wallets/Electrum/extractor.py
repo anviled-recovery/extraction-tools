@@ -265,32 +265,48 @@ def extract_from_wallet(wallet):
     return out
 
 
-def extract_from_bie1(blob):
+def extract_from_bie1(blob, stock=False):
     """Whole-file encryption (2.8+). -&gt; {'hash', 'mode', 'where'}.
 
-    Emits the SEEDLESS type-6 hash for our custom hashcat mode 90014: only
-    the ephemeral pubkey and the FIRST 32 BYTES of the ciphertext leave the
-    machine. Those 32 bytes decrypt+inflate to the JSON prefix of the wallet
-    (`{\\n    "addr_histo...` / `{"seed_version": ...`) — the keystore/seed
-    region sits deeper in the compressed stream and is never exposed
-    (verified against every Electrum era's key layout; the first ~22 base64
-    chars of any secret field are its IV, which is public by design).
+    Default (stock=False): the SEEDLESS type-6 hash for our custom hashcat
+    mode 90014: only the ephemeral pubkey and the FIRST 32 BYTES of the
+    ciphertext leave the machine. Those 32 bytes decrypt+inflate to the JSON
+    prefix of the wallet (`{\\n    "addr_histo...` / `{"seed_version": ...`)
+    — the keystore/seed region sits deeper in the compressed stream and is
+    never exposed (verified against every Electrum era's key layout; the
+    first ~22 base64 chars of any secret field are its IV, which is public
+    by design).
 
-    Stock modes 21700/21800 require (large parts of) the encrypted file
-    itself, so they are NOT emitted."""
-    pub = blob[4:37]
+    stock=True: legacy stock-hashcat formats $electrum$4 (mode 21700, whole
+    file) / $electrum$5 (mode 21800, first 1024 ct bytes) — these contain
+    (large parts of) the encrypted wallet file itself, including the region
+    with the doubly-encrypted seed/keys, so they are a fallback only."""
+    pub, mac = blob[4:37], blob[-32:]
     if len(pub) != 33 or pub[0] not in (2, 3):
         raise ValueError("bad ephemeral pubkey")
     ct = blob[37:-32]
+    if stock:
+        if len(ct) >= 1024:
+            return {"hash": "$electrum$5*%s*%s*%s"
+                            % (_hex(pub), _hex(ct[:1024]), _hex(mac)),
+                    "mode": 21800, "where": "encrypted file (stock, full)"}
+        all_but_mac = blob[:-32]
+        if len(all_but_mac) > 16384:
+            raise ValueError("encrypted file too large for stock hashcat "
+                             "format (needs type 5 path)")
+        return {"hash": "$electrum$4*%s*%s*%s"
+                        % (_hex(pub), _hex(all_but_mac), _hex(mac)),
+                "mode": 21700, "where": "encrypted file (stock, full)"}
     if len(ct) < 32:
         raise ValueError("encrypted file too small — contact support")
     return {"hash": "$electrum$6*%s*%s" % (_hex(pub), _hex(ct[:32])),
             "mode": 90014, "where": "encrypted file"}
 
 
-def scan_file(path):
+def scan_file(path, stock=False):
     """Read one wallet file read-only and classify/extract.
 
+    stock=True -> legacy $electrum$4/$5 (contain wallet material — fallback).
     Returns {'hashes': [...], 'note': str|None}."""
     with open(path, "rb") as f:
         raw = f.read()
@@ -306,7 +322,7 @@ def scan_file(path):
         return {"hashes": [], "note": "%s: unrecognized format — skipping" % path}
     if kind == "bie1":
         try:
-            entry = extract_from_bie1(blob)
+            entry = extract_from_bie1(blob, stock=stock)
         except ValueError as e:
             return {"hashes": [], "note": "%s: %s" % (path, e)}
         return {"hashes": [entry], "note": None}
@@ -927,6 +943,21 @@ def self_test():
     except ValueError:
         pass
 
+    # --- stock fallback: type 4/5 (legacy hashcat 21700/21800) ---
+    e5 = extract_from_bie1(blob6, stock=True)  # ct 2000 >= 1024 -> type 5
+    assert e5["mode"] == 21800
+    parts5 = e5["hash"].split("*")
+    assert parts5[0] == "$electrum$5"
+    assert len(parts5[1]) == 66 and len(parts5[2]) == 2048 and len(parts5[3]) == 64
+
+    blob4 = BIE1_MAGIC + pub_ok + b"\xcc" * 200 + b"\xdd" * 32
+    e4 = extract_from_bie1(blob4, stock=True)  # ct 200 < 1024 -> type 4
+    assert e4["mode"] == 21700
+    parts4 = e4["hash"].split("*")
+    assert parts4[0] == "$electrum$4"
+    assert len(parts4[1]) == 66 and len(parts4[2]) == (4 + 33 + 200) * 2 \
+        and len(parts4[3]) == 64
+
     # --- grammar conformance ---
     assert re.fullmatch(r"\$electrum\$[123]\*[0-9a-f]{32}\*[0-9a-f]{32}",
                         expect(1, seed_blob64))
@@ -1014,6 +1045,14 @@ def main():
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              "electrum-hash.txt next to the script)")
+    parser.add_argument("--stock", action="store_true",
+                        help="for fully-encrypted files (BIE1) emit the "
+                             "LEGACY stock-hashcat formats $electrum$4/$5 "
+                             "(modes 21700/21800) instead of the seedless "
+                             "$electrum$6 (mode 90014). WARNING: the legacy "
+                             "hashes contain (large parts of) the encrypted "
+                             "wallet file itself — share them only if you "
+                             "understand and accept that")
     parser.add_argument("--self-test", action="store_true",
                         help="verify the output format and exit")
     args = parser.parse_args()
@@ -1067,7 +1106,7 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows  # boxed spinner: cursor ends below the box
-            result = scan_file(t["path"])
+            result = scan_file(t["path"], stock=args.stock)
         all_hashes.extend((t["path"], e["where"], e["hash"], e["mode"])
                           for e in result["hashes"])
         if result["note"]:
