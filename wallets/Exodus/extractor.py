@@ -186,7 +186,15 @@ def parse_seco(raw):
 
 
 def scan_file(path):
-    """Read one .seco file read-only and extract. -> {'hashes', 'note'}."""
+    """Read one .seco file read-only and extract. -> {'hashes', 'note'}.
+
+    A passphrase.json next to the .seco means Exodus stored the passphrase
+    on disk (auto-unlock): the wallet is effectively not encrypted and
+    there is nothing to crack."""
+    if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(path)),
+                                   "passphrase.json")):
+        return {"hashes": [], "note": "%s: file is not encrypted — nothing "
+                "to crack; skipping" % path}
     try:
         with open(path, "rb") as f:
             raw = f.read()
@@ -544,6 +552,15 @@ def self_test():
             f.write(bytes(bad))
         res2 = scan_file(fp)
         assert res2["hashes"] == [] and "checksum" in res2["note"]
+
+        # passphrase.json next to seed.seco -> "not encrypted" skip
+        with open(os.path.join(td, "passphrase.json"), "w") as f:
+            f.write('{"passphrase": "x", "system": true}')
+        with open(fp, "wb") as f:
+            f.write(container)
+        res3 = scan_file(fp)
+        assert res3["hashes"] == [] and "not encrypted" in res3["note"]
+        os.remove(os.path.join(td, "passphrase.json"))
 
     print("self-test OK")
 

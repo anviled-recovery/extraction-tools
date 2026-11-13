@@ -53,6 +53,7 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 ## Troubleshooting
 
 - **"No Exodus wallets detected"** — Exodus must have been used on this machine. If it's a portable or unusual install, run again and choose **Manual**.
+- **"file is not encrypted — nothing to crack"** — that wallet has its passphrase stored on disk (`passphrase.json` next to `seed.seco`, auto-unlock), so there is no password to recover. You can simply open Exodus.
 - **"file corrupted — checksum validation failed"** — the `.seco` file is damaged (partial copy, disk issue). If you have a backup of the file, try it; otherwise contact us.
 - **"not a .seco file (bad magic)" / "unsupported container type"** — that file is not an Exodus secure container; make sure you picked `seed.seco` or `storage.seco` from the `exodus.wallet` folder.
 - **"backup file(s) skipped — whole-file-encrypted copies"** — backups written by older Exodus versions (roughly before mid-2026) are encrypted as a whole with the wallet's own key, so they are not crackable containers on their own; the extractor uses only the readable SECO containers (the live wallet and recent backups).
