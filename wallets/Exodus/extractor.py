@@ -95,7 +95,9 @@ def _seco_files_in(d):
     except OSError:
         return files, skipped
     for name in names:
-        if not name.lower().endswith(".seco"):
+        # seed.seco only: storage.seco (app storage) and twofactor*.seco
+        # hold no seed — their hashes test the same password, pure noise
+        if name.lower() != "seed.seco":
             continue
         full = os.path.join(d, name)
         try:
@@ -420,10 +422,15 @@ def prompt_choice(title, options, default=0):
 def format_wallet_option(f):
     label = os.path.basename(f["path"])
     d = f["dir"]
-    # backups\wallet\<timestamp>\exodus.wallet -> show the snapshot timestamp
+    # backups\wallet\<timestamp>\exodus.wallet -> "seed.seco (backup dd-mm-yy)"
     parts = d.replace("\\", "/").rstrip("/").split("/")
-    if len(parts) >= 3 and parts[-3:-1] == ["backups", "wallet"]:
-        return '%s (backup %s)' % (label, parts[-1])
+    if len(parts) >= 4 and parts[-4:-2] == ["backups", "wallet"]:
+        ts = parts[-2]  # e.g. 2026-06-17_04-09-23
+        try:
+            ddmmyy = "%s-%s-%s" % (ts[8:10], ts[5:7], ts[2:4])
+            return '%s (backup %s)' % (label, ddmmyy)
+        except IndexError:
+            pass
     return '%s (%s)' % (label, os.path.basename(d))
 
 
@@ -551,7 +558,7 @@ def _targets_from_path(path):
         out = []
         for dirpath, _, files in os.walk(path):
             for name in sorted(files):
-                if name.lower().endswith(".seco"):
+                if name.lower() == "seed.seco":
                     out.append({"path": os.path.join(dirpath, name),
                                 "dir": dirpath})
         out.sort(key=lambda f: -os.path.getmtime(f["path"]))

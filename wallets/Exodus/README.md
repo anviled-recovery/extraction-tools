@@ -11,8 +11,8 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 
 ## What it does
 
-- Finds `seed.seco` / `storage.seco` automatically — both the live wallet (`%APPDATA%\Exodus\exodus.wallet`, `~/Library/Application Support/Exodus/exodus.wallet`, `~/.config/Exodus/exodus.wallet`) **and every backup snapshot** under `<Exodus root>/backups/wallet/<timestamp>/exodus.wallet/`. Backups are valuable: they are encrypted with the password that was set at backup time, so an older password you still half-remember can be the way in.
-- `seed.seco` is the file that always holds the seed. `storage.seco` (app storage) and `twofactor*.seco` (2FA secret) hold no seed, but their hashes test the same password — send them all.
+- Finds `seed.seco` automatically — both the live wallet (`%APPDATA%\Exodus\exodus.wallet`, `~/Library/Application Support/Exodus/exodus.wallet`, `~/.config/Exodus/exodus.wallet`) **and every backup snapshot** under `<Exodus root>/backups/wallet/<timestamp>/exodus.wallet/`. Backups are valuable: they are encrypted with the password that was set at backup time, so an older password you still half-remember can be the way in.
+- Only `seed.seco` is extracted — it is the file that always holds the seed. `storage.seco` (app storage) and `twofactor*.seco` (2FA secret) hold no seed and are ignored by design.
 - Validates the container's **SHA-256 checksum** before extracting — corrupted files are rejected with a clear note.
 - Interactive menu: no command-line knowledge needed.
 - Reads wallet files **read-only** and never modifies them. Works fully offline and transmits nothing.
