@@ -1,4 +1,4 @@
-# Electrum extractor
+# <img width="28" height="28" alt="unnamed(1)" src="https://github.com/user-attachments/assets/82c028b1-7cee-4777-b10a-5f39c62f3790" /> Electrum extractor
 
 Extracts a `$electrum$` hash from a local Electrum wallet. Compatible with **hashcat mode 16600**, our **custom mode 90014** (seedless, for fully-encrypted files) and **John the Ripper jumbo** (`--format=electrum`).
 
