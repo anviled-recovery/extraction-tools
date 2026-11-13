@@ -52,6 +52,8 @@ Since there are no iterations, password candidates are cheap to test: a small ve
    | --- | --- |
    | `16600` | Standard wallet (1.x / bip32 / imported) |
    | `90014` | Fully-encrypted wallet file (2.8+), seedless prefix (custom hashcat module) |
+   | `21700` | Fully-encrypted wallet file (2.8+), legacy stock format, whole file (`--stock` only) |
+   | `21800` | Fully-encrypted wallet file (2.8+), legacy stock format, first 1024 ct bytes (`--stock` only) |
 
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
