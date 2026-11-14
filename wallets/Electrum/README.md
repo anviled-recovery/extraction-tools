@@ -60,10 +60,7 @@ Since there are no iterations, password candidates are cheap to test: a small ve
 ## Troubleshooting
 
 - **"No Electrum wallets detected"** — Electrum must have been used on this machine. If it's a portable or unusual install, run again and choose **Manual**.
-- **"wallet is not password-protected"** — nothing to crack; that wallet has no password.
-- **"looks like a Bitcoin Core wallet.dat"** — that's a different format; use the Bitcoin-core extractor.
 - **"encrypted to the wallet's public key (BIE2)"** — that file is encrypted to the wallet's public key, not to a password; there is nothing to crack.
-- **"unrecognized format"** — contact us; we'll guide you through a manual extraction.
 
 ## Support flags
 
