@@ -67,7 +67,3 @@ Usually not needed — for guided support sessions only:
 | `--all` | Extract from every detected wallet without prompting |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
-
-## Security
-
-**Never send the wallet file itself.** The wallet file contains your encrypted keys; the hash contains only the wrapped master key needed to test password candidates. The extracted hash cannot be used to recover your private keys — with or without the password.
