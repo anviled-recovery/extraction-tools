@@ -48,7 +48,7 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
    | --- | --- |
    | `28200` | Exodus wallet (scrypt), hashcat's stock mode |
 
-6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../../inquiries/wallet-recovery.md) template. If several hashes were extracted, send all of them — they all test the same password.
+6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting
 

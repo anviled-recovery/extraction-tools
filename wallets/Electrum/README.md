@@ -64,7 +64,6 @@ Since there are no iterations, password candidates are cheap to test: a small ve
 - **"looks like a Bitcoin Core wallet.dat"** — that's a different format; use the Bitcoin-core extractor.
 - **"encrypted to the wallet's public key (BIE2)"** — that file is encrypted to the wallet's public key, not to a password; there is nothing to crack.
 - **"unrecognized format"** — contact us; we'll guide you through a manual extraction.
-- **Multiple hashes found** — normal if the wallet has several encrypted secrets or appears in several locations; the extractor deduplicates. If unsure, send all of them.
 
 ## Support flags
 

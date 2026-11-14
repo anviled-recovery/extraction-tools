@@ -46,7 +46,6 @@ Only the first layer is bound to your password — so only the encrypted master 
 
 - **"No Phantom installations detected"** — Phantom must have been installed and used in a browser profile on this machine. If it lives in a portable or unusual browser, run again and choose **Manual**.
 - **"No master-key wrappers could be read"** — close every browser and run again. If it still fails, contact us for manual extraction guidance.
-- **Multiple hash lines found** — normal if the password was ever changed or Phantom was reinstalled; each unique master-key wrapper is printed. If unsure, send all of them.
 
 ## Support flags
 
