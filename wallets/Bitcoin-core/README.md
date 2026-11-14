@@ -1,4 +1,4 @@
-# Bitcoin Core extractor
+# <img width="28" height="28" alt="13464320(1)" src="https://github.com/user-attachments/assets/533076b6-4a7a-47ee-b32a-459e585db3c8" /> Bitcoin Core extractor
 
 Extracts a `$bitcoin$` hash from a local Bitcoin Core `wallet.dat`. Compatible with **hashcat mode 11300** (`Bitcoin/Litecoin wallet.dat`).
 
