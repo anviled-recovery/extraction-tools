@@ -1,4 +1,4 @@
-# Exodus Web3 (browser extension) extractor
+# <img width="28" height="28" alt="Exodus_symbol(1)" src="https://github.com/user-attachments/assets/567302f1-1e14-4db5-a9ef-cf8fddc37391" /> ExodusWeb3 extractor
 
 Extracts an `EXODUS:...` hash from the **Exodus Web3 browser extension** (Chrome, Edge, Brave, Opera, Vivaldi, and other Chromium browsers). Compatible with **hashcat mode 28200** (`Exodus Desktop Wallet (scrypt)`).
 
@@ -17,10 +17,10 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 - Validates the container's **SHA-256 checksum** before extracting — corrupted data is rejected with a clear note.
 - Interactive menu: no command-line knowledge needed.
 - Reads wallet files **read-only** and never modifies them. Works fully offline and transmits nothing.
+- Supports Windows or macOS
 
 ## Requirements
 
-- Windows or macOS
 - Python 3.8 or newer ([python.org/downloads](https://www.python.org/downloads/)). On Windows, enable **"Add python.exe to PATH"** during installation.
 
 ## Usage
