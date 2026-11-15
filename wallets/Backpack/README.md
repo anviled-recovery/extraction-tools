@@ -11,7 +11,7 @@ Extracts a hash from a local Backpack wallet (browser extension storage: `Local 
 
 The vault JSON (accounts, mnemonics, keys) is sealed with **NaCl secretbox (XSalsa20-Poly1305)** under a **PBKDF2-HMAC-SHA256** key derived from your password (iteration count is stored in the vault, typically 100000–600000). Newer (v3) vaults pre-hash the password as `"bp_sha256_" + base64(sha256(password))` before PBKDF2 — the hash line carries the vault version, and the module handles all versions (1/2/3) automatically.
 
-- **Default prefix**: the hash contains only the salt, nonce and a 48-byte verification fragment. Our module derives the key and checks that the decrypted prefix is vault-shaped JSON. After the password is found, at most a fragment of the vault structure is exposed — never the seed or private keys.
+- **Default prefix**: the hash contains only the salt, nonce and a 48-byte verification fragment. Our module derives the key and checks that the decrypted prefix has the right shape (vault JSON or mnemonic words). After the password is found, at most a few words of a phrase may be exposed — never the whole seed or private keys.
 - **`--stock` full blob**: carries the whole encrypted vault and is verified by the AEAD tag. Only needed for guided support sessions.
 
 ## What it does
