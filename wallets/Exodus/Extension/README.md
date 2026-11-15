@@ -67,7 +67,3 @@ Usually not needed — for guided support sessions only:
 | `--all` | Extract from every detected installation without prompting |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
-
-## Security
-
-**Never send the extension's storage folder or LevelDB files.** They contain your encrypted seed; the hash contains only the wrapped key-encryption-key needed to test password candidates. The extracted hash cannot be used to recover your seed phrase or private keys — with or without the password.
