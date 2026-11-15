@@ -224,8 +224,30 @@ def log_record_payloads(path):
                     fragments = []
 
 
-def writebatch_values(record):
-    """All values stored by a WriteBatch log record."""
+def _entry_items(block):
+    """(internal_key, value) of all entries in an uncompressed block
+    (restart-point format with prefix-shared keys)."""
+    if len(block) < 4:
+        return
+    try:
+        num_restarts = int.from_bytes(block[-4:], "little")
+        limit = len(block) - 4 - 4 * num_restarts
+        pos = 0
+        key = b""
+        while pos < limit:
+            shared, pos = _varint(block, pos)
+            non_shared, pos = _varint(block, pos)
+            vlen, pos = _varint(block, pos)
+            key = key[:shared] + bytes(block[pos:pos + non_shared])
+            pos += non_shared
+            yield key, bytes(block[pos:pos + vlen])
+            pos += vlen
+    except (ValueError, IndexError):
+        return
+
+
+def writebatch_items(record):
+    """All (key, value) pairs stored by a WriteBatch log record."""
     if len(record) < 12:
         return
     pos = 12
@@ -234,10 +256,11 @@ def writebatch_values(record):
             rtype = record[pos]
             pos += 1
             klen, pos = _varint(record, pos)
+            key = bytes(record[pos:pos + klen])
             pos += klen
             if rtype == 1:
                 vlen, pos = _varint(record, pos)
-                yield bytes(record[pos:pos + vlen])
+                yield key, bytes(record[pos:pos + vlen])
                 pos += vlen
             elif rtype == 0:
                 continue
@@ -248,7 +271,8 @@ def writebatch_values(record):
 
 
 def leveldb_payloads(db_dir):
-    """Every payload we can read from a LevelDB directory."""
+    """Every (user_key, value) pair we can read from a LevelDB directory.
+    user_key is None when it cannot be determined."""
     try:
         names = os.listdir(db_dir)
     except OSError:
@@ -256,13 +280,16 @@ def leveldb_payloads(db_dir):
     for name in sorted(names):
         low = name.lower()
         if low.endswith((".ldb", ".sst")):
-            for payload in sstable_payloads(os.path.join(db_dir, name)):
-                yield payload
+            for block in sstable_payloads(os.path.join(db_dir, name)):
+                for ikey, value in _entry_items(block):
+                    # internal key = user key + 8-byte (sequence<<8 | type)
+                    user_key = ikey[:-8] if len(ikey) >= 8 else None
+                    yield user_key, value
     for name in sorted(names):
         if name.lower().endswith(".log"):
             for record in log_record_payloads(os.path.join(db_dir, name)):
-                for value in writebatch_values(record):
-                    yield value
+                for key, value in writebatch_items(record):
+                    yield key, value
 
 
 # ------------------------------------------------------------------- base58
@@ -303,6 +330,25 @@ PAYLOAD_VERSION_RES = (
     re.compile(rb'"version"\s*:\s*(\d+)'),
     re.compile(rb'"version"\s*:\s*"([^"]+)"'),
 )
+
+# Known SecretPayload record names in the extension LevelDB. Backpack
+# re-encrypts and rewrites records on wallet events; LevelDB keeps every
+# historical version until compaction, so one record can appear many times.
+RECORD_KEY_RES = (
+    re.compile(rb"keyring-store-v\d+"),
+    re.compile(rb"mnemonic-backup_[0-9A-Za-z-]+"),
+)
+
+
+def _record_key(payload, brace):
+    """LevelDB record name a SecretPayload JSON belongs to, or None."""
+    window = payload[max(0, brace - 256):brace]
+    best = None
+    for rx in RECORD_KEY_RES:
+        for m in rx.finditer(window):
+            if best is None or m.start() > best[0]:
+                best = (m.start(), m.group().decode("ascii", "replace"))
+    return best[1] if best else None
 
 
 def _json_object_end(payload, start):
@@ -350,7 +396,7 @@ def _extract_payload_json(payload):
                 except ValueError:
                     obj = None
                 if isinstance(obj, dict) and "ciphertext" in obj:
-                    yield obj
+                    yield obj, _record_key(payload, brace)
         start = m.end()
 
 
@@ -409,26 +455,71 @@ def format_hash(sp, blob, stock):
         base64.b64encode(blob).decode())
 
 
-def extract_from_payload(payload, stock=False):
+def _classify_key(key):
+    """Match a raw LevelDB user key against known SecretPayload record names."""
+    if not key:
+        return None
+    best = None
+    for rx in RECORD_KEY_RES:
+        for m in rx.finditer(key):
+            if best is None or m.start() > best[0]:
+                best = (m.start(), m.group().decode("ascii", "replace"))
+    return best[1] if best else None
+
+
+def extract_from_payload(payload, stock=False, record=None):
     out = []
-    for obj in _extract_payload_json(payload):
+    for obj, ctx_record in _extract_payload_json(payload):
+        rec = record or ctx_record
         try:
             sp = parse_secret_payload(obj)
         except ValueError:
             continue
+        if rec and rec.startswith("keyring-store"):
+            what = "keyring store"
+        elif rec and rec.startswith("mnemonic-backup"):
+            what = "mnemonic backup"
+        else:
+            what = "vault"
         out.append({"hash": format_hash(sp, sp["blob"], stock), "mode": MODE,
-                    "where": "Backpack vault v%d" % sp["ver"]})
+                    "record": rec,
+                    "where": "Backpack %s v%d" % (what, sp["ver"])})
     return out
+
+
+def _select_entries(entries):
+    """One hash per logical record; the keyring store wins over backups.
+
+    The keyring store is a single blob holding every wallet of the profile
+    (and its prefix decrypts to vault JSON, never seed words), so when it
+    exists it is the only hash worth cracking. Without it, keep the newest
+    version of each distinct record: different mnemonic-backup_<uuid> are
+    different wallets and must all survive.
+    """
+    keyrings = [e for e in entries
+                if e["record"] and e["record"].startswith("keyring-store")]
+    if keyrings:
+        return keyrings[-1:]
+    latest = {}
+    order = []
+    for e in entries:
+        key = e["record"] if e["record"] is not None else e["hash"]
+        if key not in latest:
+            order.append(key)
+        latest[key] = e
+    return [latest[k] for k in order]
 
 
 def scan_dir(db_dir, stock=False):
     entries = []
     seen = set()
-    for payload in leveldb_payloads(db_dir):
-        for entry in extract_from_payload(payload, stock=stock):
+    for key, payload in leveldb_payloads(db_dir):
+        record = _classify_key(key)
+        for entry in extract_from_payload(payload, stock=stock, record=record):
             if entry["hash"] not in seen:
                 seen.add(entry["hash"])
                 entries.append(entry)
+    entries = _select_entries(entries)
     note = None
     if not entries:
         note = ("%s: no password-protected Backpack vault found (the wallet "
@@ -990,11 +1081,12 @@ def _pbkdf2_input(password, ver):
     return password
 
 
-def _make_secret_payload(password, ver, iterations, vault_json):
+def _make_secret_payload(password, ver, iterations, vault_json,
+                         salt=None, nonce=None):
     import hashlib
     kdf_input = _pbkdf2_input(password, ver)
-    salt = bytes(range(16))
-    nonce = bytes(range(24))
+    salt = bytes(range(16)) if salt is None else salt
+    nonce = bytes(range(24)) if nonce is None else nonce
     key = hashlib.pbkdf2_hmac("sha256", kdf_input, salt, iterations, 32)
     blob = _secretbox_seal(key, nonce, vault_json.encode())
     if ver == 1:
@@ -1035,7 +1127,7 @@ def self_test():
         # parse back through the extraction path
         objs = list(_extract_payload_json(b"\x01" + raw))
         assert len(objs) == 1, ver
-        sp = parse_secret_payload(objs[0])
+        sp = parse_secret_payload(objs[0][0])
         assert sp["ver"] == ver and sp["iterations"] == iters
 
         h_prefix = format_hash(sp, sp["blob"], stock=False)
@@ -1073,6 +1165,48 @@ def self_test():
             assert res["hashes"][0]["hash"] == h_prefix
             res_s = scan_dir(td, stock=True)
             assert res_s["hashes"][0]["hash"] == h_stock
+
+    # record selection: keyring store beats backup versions; one hash per
+    # logical record (historical rewrites of the same record collapse to
+    # the newest one; different backup uuids are different wallets)
+    raw_kr = _make_secret_payload(b"backpack-test-pw", 3, 600000, vault_json)
+    raw_b1 = _make_secret_payload(b"backpack-test-pw", 3, 600000, vault_json,
+                                  salt=bytes(range(16, 32)))
+    raw_b2 = _make_secret_payload(b"backpack-test-pw", 3, 600000, vault_json,
+                                  salt=bytes(range(32, 48)))
+    raw_b3 = _make_secret_payload(b"backpack-test-pw", 3, 600000, vault_json,
+                                  salt=bytes(range(48, 64)))
+    uuid_a = b"mnemonic-backup_11111111-2222-3333-4444-555555555555"
+    uuid_b = b"mnemonic-backup_66666666-7777-8888-9999-aaaaaaaaaaaa"
+
+    with tempfile.TemporaryDirectory() as td:
+        _write_log(os.path.join(td, "000003.log"), [
+            (uuid_a, b"\x01" + raw_b1),
+            (b"keyring-store-v2", b"\x01" + raw_kr),
+            (uuid_a, b"\x01" + raw_b2),
+        ])
+        res = scan_dir(td)
+        assert len(res["hashes"]) == 1, res
+        assert res["hashes"][0]["record"] == "keyring-store-v2"
+
+    with tempfile.TemporaryDirectory() as td:
+        _write_log(os.path.join(td, "000003.log"), [
+            (uuid_a, b"\x01" + raw_b1),
+            (uuid_a, b"\x01" + raw_b2),
+        ])
+        res = scan_dir(td)
+        assert len(res["hashes"]) == 1, res
+        assert res["hashes"][0]["record"] == uuid_a.decode()
+        assert base64.b64encode(bytes(range(32, 48))).decode() \
+            in res["hashes"][0]["hash"]  # newest version kept
+
+    with tempfile.TemporaryDirectory() as td:
+        _write_log(os.path.join(td, "000003.log"), [
+            (uuid_a, b"\x01" + raw_b2),
+            (uuid_b, b"\x01" + raw_b3),
+        ])
+        res = scan_dir(td)
+        assert len(res["hashes"]) == 2, res
 
     print("self-test OK")
 
