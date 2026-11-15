@@ -1,4 +1,4 @@
-# Atomic Wallet extractor
+# <img width="28" height="28" alt="atomic_wallet_logo_dark_rounded_2(1)" src="https://github.com/user-attachments/assets/b970f715-e694-432c-96f7-2b1e5a47984d" /> Atomic Wallet extractor
 
 Extracts a hash from a local Atomic Wallet (`%APPDATA%\atomic\Local Storage\leveldb`). Two output formats:
 
@@ -19,10 +19,10 @@ The mnemonic and asset keys are encrypted with **AES-256-CBC** using an **EVP_By
 - Finds Atomic Wallet storage automatically (`%APPDATA%\atomic`, `~/Library/Application Support/atomic`).
 - Interactive menu: no command-line knowledge needed.
 - Reads wallet files **read-only** and never modifies them. Works fully offline and transmits nothing.
+- Windows or macOS
 
 ## Requirements
 
-- Windows or macOS
 - Python 3.8 or newer ([python.org/downloads](https://www.python.org/downloads/)). On Windows, enable **"Add python.exe to PATH"** during installation.
 
 ## Usage
@@ -65,7 +65,3 @@ Usually not needed — for guided support sessions only:
 | `--stock` | Emit the official `$openssl$` (mode 2300) format |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
-
-## Security
-
-**Never send the wallet's storage folder or LevelDB files.** They contain your encrypted seed and keys; the default hash contains only the salt and a 32-byte verification prefix needed to test password candidates. The extracted prefix cannot be used to recover your seed phrase — and even after the password is found, it exposes at most 2-3 words of it.
