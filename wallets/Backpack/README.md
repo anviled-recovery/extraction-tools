@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="backpack_wallet_logo" src="https://avatars.githubusercontent.com/u/79368339?v=4" /> Backpack extractor
+# <img width="28" height="28" alt="6776d05ba9f535f7a790b370_Backpack(1)" src="https://github.com/user-attachments/assets/36213f06-0ed6-4ec7-b863-bfd42652a05f" /> Backpack extractor
 
 Extracts a hash from a local Backpack wallet (browser extension storage: `Local Extension Settings\aflkmfhebedbjioipglgcbcmnbpgliof` in Chrome, Brave, Edge or any Chromium browser). Two output shapes, both cracked with our custom hashcat module:
 
