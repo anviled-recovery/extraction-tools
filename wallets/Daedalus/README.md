@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="cardano_logo" src="https://avatars.githubusercontent.com/u/37078161?v=4" /> Daedalus extractor
+# <img width="28" height="28" alt="6323b694c42eaaa373f81517_public(1)" src="https://github.com/user-attachments/assets/788dfec9-13c1-4bfc-989d-973ee4135feb" /> Daedalus extractor
 
 Extracts a hash from a local Daedalus wallet database (`wallets/she.*.sqlite`). Cracked with our custom hashcat module:
 
