@@ -5,7 +5,7 @@ Extracts a hash from a local Solflare wallet (browser extension storage: `Local 
 | Mode | Shape | Meaning |
 | --- | --- | --- |
 | `90019` | prefix (default) | **Seedless**: salt + nonce + 16-byte MAC + only the FIRST 32 BYTES of the vault ciphertext (JSON prefix check) |
-| `90019` | full blob (`--stock`) | The complete secretbox blob, verified by its Poly1305 AEAD tag |
+| `90019` | full blob (`--full`) | The complete secretbox blob, verified by its Poly1305 AEAD tag |
 
 ## How Solflare protects your wallet
 
@@ -17,7 +17,7 @@ The vault JSON (all wallets and the mnemonic) is sealed with **NaCl secretbox (X
 | `2` | `walletdata` (extension ≥2.35, ~2025+) | the password itself | stored in vault (typically 600000) |
 
 - **Default prefix**: the hash contains only the salt, nonce and a 48-byte verification fragment. Our module derives the key and checks the decrypted prefix is vault-shaped JSON (`{"wallets"`, `{"entities"`). After the password is found, at most a fragment of the vault structure is exposed — never the seed.
-- **`--stock` full blob**: carries the whole encrypted vault and is verified by the AEAD tag. Only needed for guided support sessions.
+- **`--full` full blob**: carries the whole encrypted vault and is verified by the AEAD tag. Only needed for guided support sessions.
 
 ## What it does
 
@@ -67,7 +67,7 @@ Usually not needed — for guided support sessions only:
 | --- | --- |
 | `--dir PATH` | Scan a specific storage directory or record file, skip the menu |
 | `--all` | Extract from every detected installation without prompting |
-| `--stock` | Emit the full-blob variant (AEAD tag verification) |
+| `--full` | Emit the full-blob variant (AEAD tag verification) |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
 

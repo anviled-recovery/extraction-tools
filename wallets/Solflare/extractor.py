@@ -26,7 +26,7 @@ Hash line grammar (ours; cyclone's public Go tool uses hex instead):
     $solflare$<ver>$<iter>$<salt_b64>$<nonce_b64>$<enc_b64>
 
 Default emission is a 48-byte SEEDLESS prefix (MAC + first 32 ct bytes;
-our module verifies the decrypted '{"wallets"' JSON prefix). --stock
+our module verifies the decrypted vault-JSON prefix). --full
 emits the full blob (AEAD tag verification).
 """
 
@@ -1097,7 +1097,7 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
-    parser.add_argument("--stock", action="store_true",
+    parser.add_argument("--full", action="store_true",
                         help="emit the full encrypted blob (AEAD tag "
                              "verification) instead of the seedless prefix")
     parser.add_argument("--output", metavar="FILE", default=None,
@@ -1161,9 +1161,9 @@ def main():
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
             if t.get("kind") == "store":
-                result = scan_dir(t["path"], stock=args.stock)
+                result = scan_dir(t["path"], stock=args.full)
             else:
-                result = scan_file(t["path"], stock=args.stock)
+                result = scan_file(t["path"], stock=args.full)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
