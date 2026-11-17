@@ -25,9 +25,9 @@ Hash line grammar (ours; cyclone's public Go tool uses hex instead):
 
     $solflare$<ver>$<iter>$<salt_b64>$<nonce_b64>$<enc_b64>
 
-Default emission is a 48-byte SEEDLESS prefix (MAC + first 32 ct bytes;
-our module verifies the decrypted vault-JSON prefix). --full
-emits the full blob (AEAD tag verification).
+The hash is always a 48-byte SEEDLESS prefix (16-byte MAC + first 32
+ciphertext bytes); our module verifies the decrypted vault-JSON prefix.
+The full encrypted vault never leaves the machine.
 """
 
 import argparse
@@ -59,10 +59,10 @@ RECORD_KINDS = (
 
 # ------------------------------------------------------------------ hashing
 
-def format_hash(ver, iterations, salt, nonce, enc, stock):
-    """$solflare$<ver>$<iter>$<salt_b64>$<nonce_b64>$<enc_b64>."""
-    if not stock:
-        enc = enc[:48]  # MAC(16) + first 32 ct bytes = seedless prefix
+def format_hash(ver, iterations, salt, nonce, enc):
+    """$solflare$<ver>$<iter>$<salt_b64>$<nonce_b64>$<enc_b64> —
+    always the 48-byte seedless prefix (MAC + first 32 ct bytes)."""
+    enc = enc[:48]  # MAC(16) + first 32 ct bytes = seedless prefix
     return "$solflare$%d$%d$%s$%s$%s" % (
         ver, iterations,
         base64.b64encode(salt).decode(),
@@ -123,7 +123,7 @@ def parse_record(value):
     return {"salt": salt, "nonce": nonce, "enc": enc, "iterations": iterations}
 
 
-def extract_from_store(key, value, stock=False):
+def extract_from_store(key, value):
     """-> entries for one LevelDB (key, value) pair, or []."""
     klow = key.decode("utf-8", "replace").lower() if isinstance(key, bytes) else ""
     kind = None
@@ -140,7 +140,7 @@ def extract_from_store(key, value, stock=False):
         return []
     where = "Solflare vault (%s)" % kind
     return [{"hash": format_hash(ver, rec["iterations"], rec["salt"],
-                                 rec["nonce"], rec["enc"], stock),
+                                 rec["nonce"], rec["enc"]),
              "mode": MODE, "record": kind, "where": where}]
 
 
@@ -158,7 +158,7 @@ def _parse_xpass(value):
     return None
 
 
-def scan_dir(db_dir, stock=False):
+def scan_dir(db_dir):
     """Scan a Solflare extension LevelDB directory. One hash per record
     kind (the newest version wins); also harvests solflarexpass."""
     latest = {}
@@ -170,7 +170,7 @@ def scan_dir(db_dir, stock=False):
             if xp:
                 xpass = xp
             continue
-        for entry in extract_from_store(key, value, stock=stock):
+        for entry in extract_from_store(key, value):
             latest[entry["record"]] = entry
     entries = list(latest.values())
     note = None
@@ -180,7 +180,7 @@ def scan_dir(db_dir, stock=False):
     return {"hashes": entries, "note": note, "xpass": xpass}
 
 
-def scan_file(path, stock=False):
+def scan_file(path):
     """Scan a raw record-value JSON file (support mode)."""
     try:
         with open(path, "rb") as f:
@@ -195,7 +195,7 @@ def scan_file(path, stock=False):
         if rec is not None:
             entries.append({"hash": format_hash(ver, rec["iterations"],
                                                 rec["salt"], rec["nonce"],
-                                                rec["enc"], stock),
+                                                rec["enc"]),
                             "mode": MODE, "record": name,
                             "where": "Solflare vault (%s)" % name})
             break
@@ -1021,11 +1021,6 @@ def self_test():
         # wrong password must fail the tag
         bad = derive_key(b"nope", ver, bytes(range(16)), 100000)
         assert _secretbox_open(bad, bytes(range(24)), blob) is None
-        # stock emission = full blob
-        entries_s = extract_from_store(
-            b"solflaredata" if ver == 1 else b"walletdata", raw, stock=True)
-        enc_s = base64.b64decode(entries_s[0]["hash"].split("$")[6])
-        assert enc_s == blob
 
     # store scan: both record kinds, one hash each, right eras
     raw1, _ = _make_record("solflare-test-pw", 1)
@@ -1097,9 +1092,6 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
-    parser.add_argument("--full", action="store_true",
-                        help="emit the full encrypted blob (AEAD tag "
-                             "verification) instead of the seedless prefix")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
@@ -1161,9 +1153,9 @@ def main():
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
             if t.get("kind") == "store":
-                result = scan_dir(t["path"], stock=args.full)
+                result = scan_dir(t["path"])
             else:
-                result = scan_file(t["path"], stock=args.full)
+                result = scan_file(t["path"])
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
