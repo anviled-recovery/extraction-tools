@@ -67,7 +67,3 @@ Usually not needed — for guided support sessions only:
 | `--all` | Extract from every detected wallet without prompting |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
-
-## Security
-
-Never send the wallet database itself — only the hash line. The hash is the spending-password verifier: a PBKDF2 password hash with no seed words and no private keys inside.
