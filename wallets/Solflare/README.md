@@ -65,10 +65,5 @@ Usually not needed — for guided support sessions only:
 | --- | --- |
 | `--dir PATH` | Scan a specific storage directory or record file, skip the menu |
 | `--all` | Extract from every detected installation without prompting |
-
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
-
-## Security
-
-Never send the wallet's storage files themselves — only the hash line. The default (prefix) hash is seedless by design: it contains no seed words and no private keys, only a small verification fragment.
