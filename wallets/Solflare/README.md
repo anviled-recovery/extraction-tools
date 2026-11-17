@@ -21,7 +21,7 @@ The hash contains only the salt, nonce and a 48-byte verification fragment. Our 
 
 - Finds Solflare extension storage automatically in every detected Chromium profile (Windows, macOS, Linux).
 - Handles **all eras**: old base64 records, ancient base58-encoded records, and the current plain-password scheme.
-- Harvests the **`solflarexpass` recovery key** when present: with it the vault unlocks WITHOUT cracking (saved to a separate file).
+- When the stored **`solflarexpass` recovery key** is present, the extractor unlocks the vault **on the spot and shows your seed phrase** — no cracking needed.
 - Interactive menu: no command-line knowledge needed.
 - Reads wallet files **read-only** and never modifies them. Works fully offline and transmits nothing.
 
@@ -54,7 +54,7 @@ The hash contains only the salt, nonce and a 48-byte verification fragment. Our 
 
 - **"No Solflare installations detected"** — the Solflare extension must have been used on this machine. If the browser profile lives in an unusual place, run again and choose **Manual**.
 - **"no password-protected Solflare vault found"** — that profile has no vault stored (wallet never set up or already removed).
-- **An xpass recovery key was found** — good news: the vault unlocks without cracking. Keep `solflare-hash.txt.xpass.txt` safe and contact us.
+- **A stored recovery key (xpass) was found** — the extractor unlocks the vault on the spot and **shows your seed phrase directly on the screen**. Write it down and keep it safe.
 - **The browser was running** — close it completely and run the extractor again; a locked database can hide the vault.
 
 ## Support flags

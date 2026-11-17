@@ -158,10 +158,52 @@ def _parse_xpass(value):
     return None
 
 
+def _find_seed_strings(obj, out):
+    """Hunt mnemonic candidates anywhere in the vault JSON:
+    data.base (base58-encoded mnemonic) and direct mnemonic strings."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = k.lower()
+            if kl == "base" and isinstance(v, str):
+                try:
+                    dec = b58decode(v).decode("utf-8", "strict")
+                    if dec.count(" ") >= 3:
+                        out.append(dec)
+                except (ValueError, UnicodeDecodeError):
+                    pass
+            elif kl in ("mnemonic", "seedphrase", "seed") and isinstance(v, str):
+                if v.count(" ") >= 3:
+                    out.append(v)
+            else:
+                _find_seed_strings(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _find_seed_strings(v, out)
+
+
+def try_xpass_unlock(xpass, rec):
+    """xpass = base58(SHA-512(password)) stored by 'keep unlocked'; it is the
+    PBKDF2 input itself. -> seed phrase string, or None."""
+    key = hashlib.pbkdf2_hmac("sha256", xpass.encode("ascii"),
+                              rec["salt"], rec["iterations"], 32)
+    pt = _secretbox_open(key, rec["nonce"], rec["enc"])
+    if pt is None:
+        return None
+    try:
+        obj = json.loads(pt.decode("utf-8", "strict"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    seeds = []
+    _find_seed_strings(obj, seeds)
+    return seeds[0] if seeds else None
+
+
 def scan_dir(db_dir):
     """Scan a Solflare extension LevelDB directory. One hash per record
-    kind (the newest version wins); also harvests solflarexpass."""
+    kind (the newest version wins); also harvests solflarexpass and tries
+    the instant xpass unlock."""
     latest = {}
+    latest_rec = {}
     xpass = None
     for key, value in leveldb_payloads(db_dir):
         klow = key.decode("utf-8", "replace").lower() if isinstance(key, bytes) else ""
@@ -172,12 +214,23 @@ def scan_dir(db_dir):
             continue
         for entry in extract_from_store(key, value):
             latest[entry["record"]] = entry
-    entries = list(latest.values())
+            rec = parse_record(value)
+            if rec is not None:
+                latest_rec[entry["record"]] = rec
+    seed = None
+    if xpass:
+        for record_name in ("walletdata", "solflaredata"):
+            rec = latest_rec.get(record_name)
+            if rec is not None:
+                seed = try_xpass_unlock(xpass, rec)
+                if seed:
+                    break
+    entries = [] if seed else list(latest.values())
     note = None
-    if not entries:
+    if not entries and not seed:
         note = ("%s: no password-protected Solflare vault found (the wallet "
                 "may be empty or never set up)" % db_dir)
-    return {"hashes": entries, "note": note, "xpass": xpass}
+    return {"hashes": entries, "note": note, "xpass": xpass, "seed": seed}
 
 
 def scan_file(path):
@@ -202,7 +255,15 @@ def scan_file(path):
     note = None
     if not entries:
         note = "%s: no Solflare vault record found" % path
-    return {"hashes": entries, "note": note, "xpass": _parse_xpass(value)}
+    xpass = _parse_xpass(value)
+    seed = None
+    if xpass:
+        rec = parse_record(value)
+        if rec is not None:
+            seed = try_xpass_unlock(xpass, rec)
+    if seed:
+        entries = []
+    return {"hashes": entries, "note": note, "xpass": xpass, "seed": seed}
 
 
 # ---------------------------------------------------------------- discovery
@@ -1049,6 +1110,28 @@ def self_test():
         res = scan_dir(db)
     assert len(res["hashes"]) == 1, res
 
+    # xpass instant-unlock: vault opens without cracking, seed extracted
+    words = " ".join(["abandon"] * 11 + ["ability"])
+    salt = bytes(range(16))
+    nonce = bytes(range(24))
+    pt_json = ('{"wallets":{"id-1":{"type":"MNEMONIC","data":{"base":"'
+               + b58encode(words.encode()) + '"}}}}').encode()
+    key = derive_key(b"solflare-test-pw", 1, salt, 100000)
+    blob = _secretbox_seal(key, nonce, pt_json)
+    obj = {"data": {"encrypted64": base64.b64encode(blob).decode(),
+                    "salt64": base64.b64encode(salt).decode(),
+                    "nonce64": base64.b64encode(nonce).decode(),
+                    "iterations": 100000, "kdf": "pbkdf2"},
+           "locked": True}
+    raw = json.dumps(obj, separators=(",", ":")).encode()
+    rec = parse_record(raw)
+    xpass = _pbkdf2_input(b"solflare-test-pw", 1).decode()
+    seed = try_xpass_unlock(xpass, rec)
+    assert seed == words, seed
+    # wrong xpass must not open
+    assert try_xpass_unlock(b58encode(hashlib.sha512(b"nope").digest()),
+                            rec) is None
+
     # non-solflare keys and junk values are ignored
     with tempfile.TemporaryDirectory() as td:
         db = os.path.join(td, "db")
@@ -1147,6 +1230,7 @@ def main():
     all_hashes = []
     notes = []
     xpass_found = None
+    seed_found = None
     print()
     scan_rows = 1
     for t in targets:
@@ -1162,11 +1246,24 @@ def main():
             notes.append(result["note"])
         if result.get("xpass"):
             xpass_found = result["xpass"]
+        if result.get("seed") and not seed_found:
+            seed_found = result["seed"]
 
     if sys.stdout.isatty():
         sys.stdout.write("\x1b[%dA" % scan_rows + "\x1b[J")
     for n in notes:
         print("note: %s" % n, file=sys.stderr)
+
+    if seed_found:
+        print()
+        print("=" * 60)
+        print(" YOUR WALLET IS UNLOCKED (via the stored recovery key)")
+        print(" Write down your seed phrase and keep it safe:")
+        print()
+        print("   %s" % seed_found)
+        print("=" * 60)
+        if not all_hashes:
+            return 0
 
     if not all_hashes:
         print("\nNo crackable hash could be extracted from the scanned "
