@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Guarda extractor вЂ” emits $guarda$ hashes (custom hashcat module 90017).
+"""Guarda extractor — emits $guarda$ hashes (custom hashcat module 90017).
 
-Guarda backups (desktop, web, extension, mobile вЂ” the unified multi-coin
+Guarda backups (desktop, web, extension, mobile — the unified multi-coin
 wallet since ~2019) are CryptoJS/OpenSSL containers:
 
     base64( "Salted__" + 8-byte salt + AES-256-CBC(backup JSON) )
@@ -21,7 +21,7 @@ ciphertext. Verification inside hashcat: the decrypted block starts with
 double-JSON-encoded: "{\"mnemonic\"вЂ¦). At most the first characters of
 the backup's first JSON key are exposed after a successful crack.
 
-Mode 90017 is our renumber of the community Guarda module вЂ” upstream
+Mode 90017 is our renumber of the community Guarda module — upstream
 hashcat has no Guarda mode, and the community module's original number
 (34100) collides with the official LUKS v2 mode.
 
@@ -258,7 +258,7 @@ def scan_file(path):
 def scan_dir(db_dir, where="Guarda backup"):
     """Scan a Guarda IndexedDB LevelDB directory. Keeps the newest blob:
     the secure-storage record is re-encrypted on every write (fresh salt),
-    and LevelDB keeps the history вЂ” the last one is the current vault."""
+    and LevelDB keeps the history — the last one is the current vault."""
     last = None
     for _key, value in leveldb_payloads(db_dir):
         for h in _hunt_hashes(value):
@@ -659,7 +659,7 @@ def arrow_select(title, options, default=0):
         title_line = title + " " + GRAY + hint_text + RESET
         print("\x1b[2K" + (row(title_line) if use_box else title_line))
         for i, (text, hint) in enumerate(options):
-            pointer = "> " if i == sel else "В· "
+            pointer = "> " if i == sel else "· "
             body = pointer + text + ((" " + GRAY + hint + RESET)
                                      if hint and i != sel else "")
             line = CYAN + body + RESET if i == sel else body
@@ -1039,7 +1039,7 @@ def self_test():
         os.unlink(tmp)
     assert res["hashes"] == [] and res["note"]
 
-    # double-encoded backups start with {\" after '{"' вЂ” kernel accepts;
+    # double-encoded backups start with {\" after '{"' — kernel accepts;
     # parser-side we only assert the container round-trips
     salt2, blob2 = _make_backup_blob(
         "guarda-test-pw", b'"{\\"mnemonic\\":\\"abandon\\"}"')
@@ -1122,7 +1122,7 @@ def main():
             if not targets:
                 print("No Guarda installations detected on this machine.")
                 print("If you have an exported *-guarda-backup.txt, run "
-                      "again and choose Manual вЂ” or contact us.")
+                      "again and choose Manual — or contact us.")
                 return 1
             options = [("All storage found", None)] + \
                       [("%s (%s)" % (s["where"], s["path"]), None)
@@ -1156,7 +1156,7 @@ def main():
         print("\nNo crackable hash could be extracted from the scanned "
               "locations.")
         print("If you have an exported backup file, choose Manual and point "
-              "at it вЂ” or contact us for a guided extraction.")
+              "at it — or contact us for a guided extraction.")
         return 1
 
     lines = []

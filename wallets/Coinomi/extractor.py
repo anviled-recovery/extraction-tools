@@ -1006,7 +1006,7 @@ def self_test():
     assert _aes_decrypt_block(rk, ct).hex() == "00112233445566778899aabbccddeeff"
 
     # scrypt+AES anchors: real JtR Coinomi test vectors (btcrecover test
-    # wallets, password "btcr-test-password") вЂ” the last ct block must
+    # wallets, password "btcr-test-password") — the last ct block must
     # decrypt to sixteen 0x10 PKCS7 bytes
     for salt_hex, last32_hex in (
         ("31823a7b32e9744d",
@@ -1171,7 +1171,7 @@ def main():
             if not targets:
                 print("No Coinomi installations detected on this machine.")
                 print("If the wallet lives in a custom location, run again "
-                      "and choose Manual вЂ” or contact us.")
+                      "and choose Manual — or contact us.")
                 return 1
             options = [("All wallets found", None)] + \
                       [(os.path.basename(t), None) for t in targets]
@@ -1201,7 +1201,7 @@ def main():
         print("\nNo crackable hash could be extracted from the scanned "
               "wallet files.")
         print("If the wallet is password-protected and extraction still "
-              "fails, contact us вЂ” we will guide you through a manual "
+              "fails, contact us — we will guide you through a manual "
               "extraction.")
         return 1
 

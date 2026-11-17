@@ -572,7 +572,7 @@ def main():
             if not targets:
                 print("No Daedalus installations detected on this machine.")
                 print("If Daedalus lives in a custom location, run again "
-                      "and choose Manual вЂ” or contact us.")
+                      "and choose Manual — or contact us.")
                 return 1
             options = [("All wallets found", None)] + \
                       [(os.path.basename(t), None) for t in targets]
@@ -602,7 +602,7 @@ def main():
         print("\nNo crackable hash could be extracted from the scanned "
               "wallet databases.")
         print("If the wallet has a spending password and extraction still "
-              "fails, contact us вЂ” we will guide you through a manual "
+              "fails, contact us — we will guide you through a manual "
               "extraction.")
         return 1
 
