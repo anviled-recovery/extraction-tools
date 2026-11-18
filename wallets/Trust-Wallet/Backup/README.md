@@ -7,6 +7,8 @@ Extracts a hash from the Trust Wallet mobile **Encrypted Cloud Backup** file —
 | `15710` | `$ethereum$s*<n>*<r>*<p>*<salt>*<ciphertext>*<mac>` | Current backups: 32-byte scrypt salt |
 | `15700` | same grammar, **empty** salt field | Legacy era: the salt is empty/missing (upstream accepts 0-32-byte salts in the same grammar) |
 
+> **Note:** the extracted hash contains the full **encrypted mnemonic** (seed phrase). Unlike our other extractors, the ciphertext here cannot be cut down to a harmless sample — see [Security](#security).
+
 ## How the cloud backup protects your wallet
 
 The backup is a standard **Web3 Secret Storage v3** envelope. **scrypt** (your backup password, salted) derives 32 bytes; the first half keys **AES-128-CTR**, which encrypts the mnemonic text; the second half plus the ciphertext goes into a **keccak-256 MAC** that hashcat recomputes to test each password candidate.
@@ -67,6 +69,4 @@ Usually not needed — for guided support sessions only:
 
 ## Security
 
-Be aware of what this hash carries: the ciphertext field **is the full encrypted mnemonic** — the keccak MAC is computed over the whole ciphertext, so it cannot be truncated to a harmless sample. This is the same class as stock hashcat mode 15700 (an encrypted secret inside the hash) and is the accepted, documented exception for this wallet.
-
-Send **only the hash line**, never the `.json` file itself. After a successful crack the mnemonic — every account derived from it, on every chain — is exposed; treat the hash line with the same care as the backup file.
+The ciphertext field of this hash **is the full encrypted mnemonic** — the keccak MAC is computed over the whole ciphertext, so it cannot be truncated to a harmless sample. After a successful crack the mnemonic — and every account derived from it, on every chain — is exposed. Treat the hash line with the same care as the backup file itself.
