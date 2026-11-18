@@ -49,8 +49,7 @@ import sys
 import tempfile
 import threading
 
-MODE_CURRENT = 15710   # 32-byte salt
-MODE_LEGACY = 15700    # empty/missing salt (legacy era)
+MODE = 90023  # $ethmn$: seedless truncated mnemonic keystore
 OUTPUT_NAME = "trust-wallet-backup-hash.txt"
 
 MAX_FILE_SIZE = 1 << 20  # a StoredKey is a few KB; cap discovery reads at 1 MB
@@ -120,29 +119,32 @@ def parse_stored_key(obj):
 
     ct = crypto.get("ciphertext") or ""
     if not (isinstance(ct, str) and re.fullmatch(r"[0-9a-fA-F]+", ct)
-            and len(ct) % 2 == 0 and 2 <= len(ct) <= 512):
-        raise ValueError("bad ciphertext (expected 1-256 bytes of hex)")
+            and len(ct) % 2 == 0 and 64 < len(ct) <= 512):
+        raise ValueError("bad ciphertext (expected 33-256 bytes of hex; "
+                         "a 32-byte ciphertext is a raw private key, not a "
+                         "mnemonic backup)")
     ct = ct.lower()
 
-    mac = crypto.get("mac") or ""
-    if not (isinstance(mac, str) and re.fullmatch(r"[0-9a-fA-F]{64}", mac)):
-        raise ValueError("bad mac (expected 64 hex characters)")
-    mac = mac.lower()
-
-    mode = MODE_CURRENT if salt else MODE_LEGACY
+    cipherparams = crypto.get("cipherparams")
+    if not isinstance(cipherparams, dict):
+        raise ValueError("no cipherparams section")
+    iv = cipherparams.get("iv") or ""
+    if not (isinstance(iv, str) and re.fullmatch(r"[0-9a-fA-F]{32}", iv)):
+        raise ValueError("bad iv (expected 32 hex characters)")
+    iv = iv.lower()
 
     name = obj.get("name")
     if not isinstance(name, str) or not name.strip():
         name = None
 
-    return {"n": n, "r": r, "p": p, "salt": salt, "ct": ct, "mac": mac,
-            "mode": mode, "name": name}
+    return {"n": n, "r": r, "p": p, "salt": salt, "ct": ct, "iv": iv,
+            "name": name}
 
 
 def format_hash(w):
-    """$ethereum$s*<n>*<r>*<p>*<salt>*<ciphertext>*<mac>."""
-    return "$ethereum$s*%d*%d*%d*%s*%s*%s" % (
-        w["n"], w["r"], w["p"], w["salt"], w["ct"], w["mac"])
+    """$ethmn$<n>*<r>*<p>*<salt>*<iv>*<first 32 ct bytes> — seedless."""
+    return "$ethmn$%d*%d*%d*%s*%s*%s" % (
+        w["n"], w["r"], w["p"], w["salt"], w["iv"], w["ct"][:64])
 
 
 def scan_file(path):
@@ -164,7 +166,7 @@ def scan_file(path):
         return {"hashes": [], "note": "%s: %s" % (path, e)}
 
     label = w["name"] or os.path.basename(path)
-    return {"hashes": [{"hash": format_hash(w), "mode": w["mode"],
+    return {"hashes": [{"hash": format_hash(w), "mode": MODE,
                         "where": "Trust Wallet cloud backup (%s)" % label}],
             "note": None}
 
@@ -522,48 +524,53 @@ def self_test():
         print("note: pycryptodome is not installed — skipping the "
               "encryption round-trip checks")
 
+    def _ctr_dec(key, iv_hex, ct_hex):
+        return AES.new(key, AES.MODE_CTR, nonce=b"",
+                       initial_value=int.from_bytes(
+                           bytes.fromhex(iv_hex), "big")).decrypt(
+                           bytes.fromhex(ct_hex))
+
+    def _mnemonic_shape(pt):
+        return (all(c == 0x20 or 0x61 <= c <= 0x7a for c in pt)
+                and pt[0] != 0x20 and b" " in pt and b"  " not in pt)
+
     if have_crypto:
         # --- end-to-end: synthesize a current-era backup and extract it
         doc, dk, iv, ct, mac = _synth_backup(TEST_PASSWORD, os.urandom(32))
         res = _scan_doc(doc)
         assert res["note"] is None and len(res["hashes"]) == 1, res
         h = res["hashes"][0]["hash"]
-        assert res["hashes"][0]["mode"] == MODE_CURRENT, res
+        assert res["hashes"][0]["mode"] == MODE, res
         assert re.fullmatch(
-            r"\$ethereum\$s\*16384\*8\*4\*[0-9a-f]{64}\*[0-9a-f]+\*"
+            r"\$ethmn\$16384\*8\*4\*[0-9a-f]{64}\*[0-9a-f]{32}\*"
             r"[0-9a-f]{64}", h), h
         f = h.split("*")
-        assert f[4] == doc["crypto"]["kdfparams"]["salt"], h
-        # the hash must carry the FULL ciphertext — no truncation
-        assert f[5] == ct.hex(), h
-        assert f[6] == mac, h
-        # the MAC in the emitted line must verify against the derived key
-        assert _keccak256(dk[16:32] + bytes.fromhex(f[5])) == f[6]
-        # a wrong password must NOT verify
+        assert f[3] == doc["crypto"]["kdfparams"]["salt"], h
+        assert f[4] == iv.hex(), h
+        # the hash must carry only the FIRST 32 ct bytes — truncated, seedless
+        assert f[5] == ct[:32].hex(), h
+        # the prefix witness must verify: scrypt -> AES-128-CTR -> mnemonic text
+        dec32 = _ctr_dec(dk[:16], f[4], f[5])
+        assert dec32 == TEST_MNEMONIC.encode("utf-8")[:32], dec32
+        assert _mnemonic_shape(dec32), dec32
+        # a wrong password must NOT produce mnemonic-shaped plaintext
         bad = hashlib.scrypt("WrongPass1!".encode("utf-8"),
-                             salt=bytes.fromhex(f[4]),
+                             salt=bytes.fromhex(f[3]),
                              n=TEST_N, r=TEST_R, p=TEST_P, dklen=32,
                              maxmem=1 << 30)
-        assert _keccak256(bad[16:32] + bytes.fromhex(f[5])) != f[6]
-        # the CTR/iv convention must decrypt back to the mnemonic
-        dec = AES.new(dk[:16], AES.MODE_CTR, nonce=b"",
-                      initial_value=int.from_bytes(iv, "big")).decrypt(ct)
-        assert dec.decode("utf-8") == TEST_MNEMONIC, dec
-        print("sample [Mode %d]: %s" % (MODE_CURRENT, h))
+        assert not _mnemonic_shape(_ctr_dec(bad[:16], f[4], f[5]))
+        print("sample [Mode %d]: %s" % (MODE, h))
 
-        # --- legacy era: empty salt -> [Mode 15700]
+        # --- legacy era: empty salt
         doc2, dk2, iv2, ct2, mac2 = _synth_backup(TEST_PASSWORD, b"")
         assert doc2["crypto"]["kdfparams"]["salt"] == ""
         res = _scan_doc(doc2)
         assert res["note"] is None and len(res["hashes"]) == 1, res
         h2 = res["hashes"][0]["hash"]
-        assert res["hashes"][0]["mode"] == MODE_LEGACY, res
+        assert res["hashes"][0]["mode"] == MODE, res
         assert re.fullmatch(
-            r"\$ethereum\$s\*16384\*8\*4\*\*[0-9a-f]+\*[0-9a-f]{64}", h2), h2
-        f2 = h2.split("*")
-        assert f2[4] == "" and f2[5] == ct2.hex() and f2[6] == mac2, h2
-        assert _keccak256(dk2[16:32] + bytes.fromhex(f2[5])) == f2[6]
-        print("sample [Mode %d]: %s" % (MODE_LEGACY, h2))
+            r"\$ethmn\$16384\*8\*4\*\*[0-9a-f]{32}\*[0-9a-f]{64}", h2), h2
+        print("sample [Mode %d]: %s" % (MODE, h2))
 
         # --- uppercase "Crypto" key variant (MEW compat) must parse
         doc3 = dict(doc)
@@ -584,10 +591,15 @@ def self_test():
         res = _scan_doc(bad)
         assert res["hashes"] == [] and "version" in res["note"], res
 
-        # truncated ciphertext (odd hex length) must be rejected, never
-        # silently extracted — the MAC needs the whole ciphertext
+        # truncated ciphertext (odd hex length) must be rejected
         bad = json.loads(json.dumps(doc))
         bad["crypto"]["ciphertext"] = doc["crypto"]["ciphertext"][:33]
+        res = _scan_doc(bad)
+        assert res["hashes"] == [] and "ciphertext" in res["note"], res
+
+        # a 32-byte ciphertext is a raw private key, not a mnemonic backup
+        bad = json.loads(json.dumps(doc))
+        bad["crypto"]["ciphertext"] = "ab" * 32
         res = _scan_doc(bad)
         assert res["hashes"] == [] and "ciphertext" in res["note"], res
 
@@ -762,8 +774,6 @@ def main():
         with open(output, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
 
-    box.append("[!] This hash contains the raw mnemonic (encrypted).")
-    box.append("")
     box.append("Saved to %s" % output)
     print_box(box)
     return 0

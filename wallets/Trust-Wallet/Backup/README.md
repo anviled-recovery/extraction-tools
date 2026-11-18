@@ -1,21 +1,20 @@
-# <img width="28" height="28" alt="trustwallet_logo" src="https://avatars.githubusercontent.com/u/32179889?v=4" /> Trust Wallet Backup (.json) extractor
+# <img width="28" height="28" alt="trustwallet_logo" src="https://avatars.githubusercontent.com/u/32179889?v=4" /> Trust Wallet encrypted cloud backup extractor
 
-Extracts a hash from the Trust Wallet mobile **Encrypted Cloud Backup** file — a wallet-core StoredKey `.json` whose payload is the BIP39 mnemonic. Cracked with stock hashcat:
+Extracts a hash from the Trust Wallet mobile **Encrypted Cloud Backup** file — a wallet-core StoredKey `.json` whose payload is the BIP39 mnemonic. Cracked with our custom hashcat module:
 
 | Mode | Format | Meaning |
 | --- | --- | --- |
-| `15710` | `$ethereum$s*<n>*<r>*<p>*<salt>*<ciphertext>*<mac>` | Current backups: 32-byte scrypt salt |
-| `15700` | same grammar, **empty** salt field | Legacy era: the salt is empty/missing (upstream accepts 0-32-byte salts in the same grammar) |
+| `90023` | `$ethmn$<n>*<r>*<p>*<salt>*<iv>*<first 32 ct bytes>` | **Seedless**: only a 32-byte sample of the ciphertext — verification is a prefix witness, no seed material anywhere else is touched |
 
-> **Note:** the extracted hash contains the full **encrypted mnemonic** (seed phrase). Unlike our other extractors, the ciphertext here cannot be cut down to a harmless sample — see [Security](#security).
+> **Note:** unlike classic keystore crackers, this hash does **not** carry the whole encrypted mnemonic — only scrypt parameters, the salt, the IV and the first 32 bytes of the ciphertext. That sample is enough to verify a password and is harmless on its own.
 
 ## How the cloud backup protects your wallet
 
-The backup is a standard **Web3 Secret Storage v3** envelope. **scrypt** (your backup password, salted) derives 32 bytes; the first half keys **AES-128-CTR**, which encrypts the mnemonic text; the second half plus the ciphertext goes into a **keccak-256 MAC** that hashcat recomputes to test each password candidate.
+The backup is a standard **Web3 Secret Storage v3** envelope. **scrypt** (your backup password, salted) derives 32 bytes; the first half keys **AES-128-CTR**, which encrypts the mnemonic text. A password candidate is verified without any MAC: AES-128-CTR is a stream cipher, so the first 32 ciphertext bytes decrypt independently, and real mnemonic text is always lowercase words separated by single spaces — random keys essentially never produce that shape.
 
-scrypt parameters are always read from the file — wallet-core presets seen in the wild are `4096/8/6` (minimal), `16384/8/4` (default) and `262144/8/1` (standard). The IV is not part of the hash: it is only needed to decrypt *after* the crack, and the MAC check does not use it.
+scrypt parameters are always read from the file — wallet-core presets seen in the wild are `4096/8/6` (minimal), `16384/8/4` (default) and `262144/8/1` (standard). The empty-salt legacy era is supported in the same grammar.
 
-The extractor also recognizes and reports the variants it does **not** handle: `kdf: "pbkdf2"` (the Ethereum presale/PBKDF2 flow — a different recovery path) and files with an `encodedCrypto` second payload.
+The extractor also recognizes and reports the variants it does **not** handle: `kdf: "pbkdf2"` (the Ethereum presale/PBKDF2 flow — a different recovery path), an `encodedCrypto` second payload, and 32-byte ciphertexts (a raw private key, not a mnemonic backup).
 
 ## Getting the backup file
 
@@ -27,7 +26,7 @@ Trust Wallet writes the backup to hidden cloud storage, and getting the `.json` 
 ## What it does
 
 - Asks for the backup `.json` file directly (a file-selection window opens on launch) and validates it as a Trust Wallet StoredKey backup.
-- One hash per backup file, labeled `[Mode] 15710` (32-byte salt) or `[Mode] 15700` (legacy empty salt).
+- One hash per backup file, labeled `[Mode] 90023`.
 - Reads backup files **read-only** and never modifies them. Works fully offline and transmits nothing.
 - Windows, macOS or Linux.
 
@@ -46,7 +45,7 @@ Trust Wallet writes the backup to hidden cloud storage, and getting the `.json` 
    ```
 
 3. A file-selection window opens — pick the backup `.json` file (you can also pick a folder that holds it).
-4. The hash line(s) are saved to `trust-wallet-backup-hash.txt` next to the script and labeled with their `[Mode]` (`15710` or `15700`). Backup hashes are long: they print only when they fit in up to three lines — otherwise copy them from the saved file.
+4. The hash line(s) are saved to `trust-wallet-backup-hash.txt` next to the script and labeled with their `[Mode]` (`90023`). In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file.
 5. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting
@@ -54,7 +53,7 @@ Trust Wallet writes the backup to hidden cloud storage, and getting the `.json` 
 - **"error: no Trust Wallet backup found at …"** — the picked file is not a StoredKey cloud backup (or the JSON is damaged). Make sure you exported the **encrypted** backup from the app, not something else.
 - **"kdf is pbkdf2"** — this is the Ethereum presale/PBKDF2 flow, a different recovery path; contact us.
 - **"encodedCrypto"** — a StoredKey variant this extractor does not support; contact us.
-- **"StoredKey type is …, not mnemonic"** — the file is a wallet-core key store, but not the encrypted cloud backup of a mnemonic.
+- **"bad ciphertext (expected 33-256 bytes of hex; a 32-byte ciphertext is a raw private key…)"** — the file holds a raw private key, not a mnemonic backup; a safe hash cannot be made from it.
 
 ## Support flags
 
@@ -69,4 +68,4 @@ Usually not needed — for guided support sessions only:
 
 ## Security
 
-The ciphertext field of this hash **is the full encrypted mnemonic** — the keccak MAC is computed over the whole ciphertext, so it cannot be truncated to a harmless sample. After a successful crack the mnemonic — and every account derived from it, on every chain — is exposed. Treat the hash line with the same care as the backup file itself.
+Never send the backup file itself — only the hash line. The hash is scrypt parameters, the salt, the IV and **32 bytes of ciphertext**: a harmless sample that can verify a password but exposes nothing on its own. The rest of the mnemonic never leaves your machine.
