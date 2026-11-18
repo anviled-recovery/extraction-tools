@@ -6,7 +6,6 @@ Extracts a hash from local Guarda storage and exported backups (`*-guarda-backup
 | --- | --- | --- |
 | `90017` | `$guarda$<salt>*<block>` | **Seedless**: 8-byte OpenSSL salt + only the FIRST 16 BYTES of the backup ciphertext (JSON prefix check) |
 
-> Why mode `90017` and not a stock one: upstream hashcat has no Guarda mode. The community module this is based on used number 34100, which collides with the official LUKS v2 mode — we renumbered it.
 
 ## How Guarda protects your backup
 
