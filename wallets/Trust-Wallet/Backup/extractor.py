@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Trust Wallet encrypted cloud backup extractor — emits $ethereum$s hashes.
+"""Trust Wallet encrypted cloud backup extractor — emits $ethmn$ hashes.
 
 Trust Wallet mobile (iOS/Android) "Encrypted Cloud Backup" produces a
 wallet-core StoredKey JSON: a Web3 Secret Storage v3 envelope whose
@@ -12,31 +12,25 @@ The scheme:
 
     derivedkey = scrypt(password, salt, n, r, p, dklen=32)
     ciphertext = AES-128-CTR(key=derivedkey[0:16], iv).encrypt(mnemonic)
-    mac        = keccak256(derivedkey[16:32] || ciphertext)
 
 scrypt parameters are ALWAYS read from the file — wallet-core presets
 seen in the wild: minimal 4096/8/6, default 16384/8/4, standard
-262144/8/1.
+262144/8/1. The empty-salt legacy era is supported.
 
-Hash grammar (lowercase hex, '*'-separated):
+Hash grammar (lowercase hex, '*'-separated), mode 90023:
 
-    $ethereum$s*<n>*<r>*<p>*<salt hex>*<ciphertext hex>*<mac hex>
+    $ethmn$<n>*<r>*<p>*<salt hex>*<iv hex>*<first 32 ciphertext bytes hex>
 
-Mode routing: a 32-byte salt labels the line [Mode 15710]; the legacy
-variant with an empty/missing salt labels it [Mode 15700] (upstream
-accepts 0-32 byte salts in the same grammar). Verification inside
-hashcat is the MAC recompute — the IV is only needed to decrypt AFTER
-the crack, so it is not part of the hash.
-
-Honest note: the ciphertext is the FULL encrypted mnemonic. The MAC is
-computed over the whole ciphertext, so truncation is impossible. This
-is the same class as stock hashcat mode 15700 (an encrypted secret
-inside) and is the accepted, documented exception for this wallet:
-after a successful crack the mnemonic is exposed.
+The hash is seedless: AES-128-CTR is a stream cipher, so the first 32
+ciphertext bytes decrypt independently, and the kernel verifies the
+BIP39 mnemonic shape (lowercase words, single spaces) — no MAC and no
+seed material beyond a harmless sample, the same class as hashcat
+mode 37240.
 
 Variants detected and reported, not extracted: kdf "pbkdf2" (the
 Ethereum presale/PBKDF2 flow — out of scope), an "encodedCrypto"
-second payload (unsupported StoredKey variant).
+second payload (unsupported StoredKey variant), and exact-32-byte
+ciphertexts (a raw private key, not a mnemonic backup).
 """
 
 import argparse
