@@ -42,7 +42,7 @@ Verification is baked in: the decrypted private key must reproduce the public ke
    ```
 
 4. **Auto**: the extractor lists the detected wallets. **Manual**: a file-selection window opens — pick an `armory_*.wallet` file or its folder.
-5. The hash line(s) are printed in the terminal and saved to `armory-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`90021`).
+5. The hash line(s) are saved to `armory-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`90021`).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

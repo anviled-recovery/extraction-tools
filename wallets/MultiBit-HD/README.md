@@ -42,7 +42,7 @@ The wallet protobuf is encrypted with **AES-256-CBC** under a **scrypt** key (N=
    ```
 
 4. **Auto**: the extractor lists the detected wallets (one per MultiBit HD wallet-id folder). **Manual**: a file-selection window opens — pick `mbhd.wallet.aes` or its folder.
-5. The hash line(s) are printed in the terminal and saved to `multibit-hd-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`22700`).
+5. The hash line(s) are saved to `multibit-hd-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`22700`).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

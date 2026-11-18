@@ -48,7 +48,7 @@ Since there are no iterations, password candidates are cheap to test: a small ve
 4. **Auto**: the extractor lists every Electron Cash wallet found on this machine. Pick one, or choose **All wallets found**.
    **Manual**: a file-selection window opens — pick the wallet file (or a folder containing wallet files).
 
-5. The hash line(s) are printed in the terminal and saved to `electron-cash-hash.txt` next to the script. Each hash is also labeled with its `[Mode]`:
+5. The hash line(s) are saved to `electron-cash-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is also labeled with its `[Mode]`:
 
    | Mode | Meaning |
    | --- | --- |

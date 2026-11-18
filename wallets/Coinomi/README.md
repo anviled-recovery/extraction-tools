@@ -42,7 +42,7 @@ The hash needs only the scrypt parameters, the salt and the **last 32 bytes** of
    ```
 
 4. **Auto**: the extractor lists the detected wallets. **Manual**: a file-selection window opens — pick a `.wallet` file or its folder. For the **Android** app, copy `wallets/*.wallet` (or the legacy `wallet` file) from the phone first (root required) and use **Manual**.
-5. The hash line(s) are printed in the terminal and saved to `coinomi-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`27700`).
+5. The hash line(s) are saved to `coinomi-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`27700`).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

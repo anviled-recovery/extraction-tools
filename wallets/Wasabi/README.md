@@ -44,7 +44,7 @@ The hash is just the BIP38 string (`6P…`, 58 characters): after a successful c
    ```
 
 4. **Auto**: the extractor lists the detected wallets. **Manual**: a file-selection window opens — pick a wallet `.json` file or its folder.
-5. The hash line(s) are printed in the terminal and saved to `wasabi-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`90020`).
+5. The hash line(s) are saved to `wasabi-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`90020`).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

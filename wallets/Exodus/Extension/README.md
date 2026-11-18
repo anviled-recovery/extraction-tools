@@ -43,7 +43,7 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 4. **Auto**: the extractor lists every browser profile where Exodus Web3 is installed. Pick one, or choose **All installations found**.
    **Manual**: a folder-selection window opens — pick the extension's storage folder.
 
-5. The hash line(s) are printed in the terminal and saved to `exodusweb3-hash.txt` next to the script. Each hash is labeled with its `[Mode]`:
+5. The hash line(s) are saved to `exodusweb3-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`:
 
    | Mode | Meaning |
    | --- | --- |

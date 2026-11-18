@@ -42,7 +42,7 @@ The vault JSON (accounts, mnemonics, keys) is sealed with **NaCl secretbox (XSal
    ```
 
 4. **Auto**: the extractor scans the detected Backpack storage. **Manual**: a folder-selection window opens — pick the extension storage folder.
-5. The hash line(s) are printed in the terminal and saved to `backpack-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`90016`).
+5. The hash line(s) are saved to `backpack-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`90016`).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

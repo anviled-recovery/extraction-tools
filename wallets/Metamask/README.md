@@ -47,7 +47,7 @@ Extracts a `$metamask-short$` hash from the local MetaMask vault. Compatible wit
 
    **Manual**: a folder-selection window opens — pick the folder containing the LevelDB files (`...\Local Extension Settings\nkbihfbeogaeaoehlefnkodbefgpgknn`, Edge: `ejbalbakoplchlghecdalmeeeajnimhm`).
 
-5. The hash line(s) are printed in the terminal and saved to `metamask-hash.txt` next to the script.
+5. The hash line(s) are saved to `metamask-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file.
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

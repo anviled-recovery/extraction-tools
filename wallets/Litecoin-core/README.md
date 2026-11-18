@@ -42,7 +42,7 @@ The extractor emits only the **wrapped master key (48 bytes) + its 8-byte salt +
 4. **Auto**: the extractor lists every `wallet.dat` found on this machine. Pick one, or choose **All wallets found**.
    **Manual**: a file-selection window opens — pick the `wallet.dat` file (or a folder containing one).
 
-5. The hash line(s) are printed in the terminal and saved to `litecoin-hash.txt` next to the script. Each hash is labeled with its `[Mode]`:
+5. The hash line(s) are saved to `litecoin-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`:
 
    | Mode | Meaning |
    | --- | --- |

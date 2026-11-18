@@ -48,7 +48,7 @@ The verifier is a plain password hash — the encrypted root private key stays i
    ```
 
 4. **Auto**: the extractor lists the detected wallet databases. **Manual**: a file-selection window opens — pick a `she.*.sqlite` database or its folder.
-5. The hash line(s) are printed in the terminal and saved to `daedalus-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`90018`).
+5. The hash line(s) are saved to `daedalus-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`90018`).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

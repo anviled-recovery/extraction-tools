@@ -44,7 +44,7 @@ The mnemonic and asset keys are encrypted with **AES-256-CBC** using an **EVP_By
 
 4. **Auto**: the extractor scans the detected Atomic Wallet storage. **Manual**: a folder-selection window opens — pick the storage folder.
 
-5. The hash line(s) are printed in the terminal and saved to `atomic-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`90015` or `2300`).
+5. The hash line(s) are saved to `atomic-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`90015` or `2300`).
 
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../../inquiries/wallet-recovery.md) template.
 

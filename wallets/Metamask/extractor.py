@@ -1276,7 +1276,12 @@ def main():
             continue
         seen.add(h)
         box.append("[Directory] %s" % label)
-        box.append("[Hash] %s" % h)
+        _hl = "[Hash] %s" % h
+        if (not sys.stdout.isatty()) \
+                or len(_hl) <= 3 * (shutil.get_terminal_size().columns - 2):
+            box.append(_hl)
+        else:
+            box.append("[Hash] (too long to display - in the saved file)")
         box.append("")
         lines.append(h)
 

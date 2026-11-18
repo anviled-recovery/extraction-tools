@@ -44,7 +44,7 @@ The hash carries only the salt and the first ciphertext block. Our module verifi
    ```
 
 4. **Auto**: the extractor scans the detected Guarda storage. **Manual**: a file-selection window opens — pick an exported `*-guarda-backup.txt` (Guarda → Settings → Backup → Download).
-5. The hash line(s) are printed in the terminal and saved to `guarda-hash.txt` next to the script. Each hash is labeled with its `[Mode]` (`90017`).
+5. The hash line(s) are saved to `guarda-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` (`90017`).
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

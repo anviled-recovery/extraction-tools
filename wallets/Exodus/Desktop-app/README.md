@@ -42,7 +42,7 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 4. **Auto**: the extractor lists every `.seco` file found on this machine. Pick one, or choose **All .seco files found**.
    **Manual**: a file-selection window opens — pick the `.seco` file (or a folder containing it).
 
-5. The hash line(s) are printed in the terminal and saved to `exodus-hash.txt` next to the script. Each hash is labeled with its `[Mode]`:
+5. The hash line(s) are saved to `exodus-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`:
 
    | Mode | Meaning |
    | --- | --- |
