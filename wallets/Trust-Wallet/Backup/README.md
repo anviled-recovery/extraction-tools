@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="trustwallet_logo" src="https://avatars.githubusercontent.com/u/32179889?v=4" /> Trust Wallet Backup (,json) extractor
+# <img width="28" height="28" alt="trustwallet_logo" src="https://avatars.githubusercontent.com/u/32179889?v=4" /> Trust Wallet Backup (.json) extractor
 
 Extracts a hash from the Trust Wallet mobile **Encrypted Cloud Backup** file — a wallet-core StoredKey `.json` whose payload is the BIP39 mnemonic. Cracked with stock hashcat:
 
