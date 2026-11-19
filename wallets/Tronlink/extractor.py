@@ -81,10 +81,12 @@ def format_hash_era_b(salt_b64, iv_b64, data_bytes):
 
 
 def derive_key_era_b(password, salt):
-    """TronLink 4.x passworder KDF: PBKDF2-HMAC-SHA256, 10000 iterations."""
+    """TronLink 4.x chain: sha256(pw + "<trlk>") as lowercase hex is the
+    passworder password (PBKDF2-HMAC-SHA256, 10000 iterations)."""
     if isinstance(password, str):
         password = password.encode("utf-8")
-    return hashlib.pbkdf2_hmac("sha256", password, salt, 10000, 32)
+    trlk = hashlib.sha256(password + b"<trlk>").hexdigest().encode("ascii")
+    return hashlib.pbkdf2_hmac("sha256", trlk, salt, 10000, 32)
 
 
 def evp_bytes_to_key_md5(password):
@@ -974,10 +976,13 @@ ST_A_PT_PREFIX = b'{"T9yD14Nj9j7xAB4dbGeiX9h8unkKHx'
 # x2, iv = bytes 01..10, data = ct || tag).
 ST_B_SALT_B64 = "ABEiM0RVZneImaq7zN3u/wARIjNEVWZ3iJmqu8zd7v8="
 ST_B_IV_B64 = "AQIDBAUGBwgJCgsMDQ4PEA=="
-ST_B_DATA_B64 = ("lu55A6P2UrrrF1jhYUUF7ReEvTOqT3NONkl156gFwEKPNyUncun9WQ"
-                 "XFdaK9BUl0K83SRY22wQ==")
+ST_B_DATA_B64 = ("vLBu6ev3iRAt/djBnIjprqFDweCMrMDGmU06KB0HgzozsMbB7dkNySMIcwO"
+                 "8TDyn359MTqgG8UvP/ExHrwGrR8goBV8A3gbcLtba/2YUjbRlR1ShdD/6s3"
+                 "bpoc7TzqGrDZTV0BLkuvYrKRhoPpgz5eI5cLX7WtHdSfYmrUlEibLBUhaid"
+                 "XCZ7nIbm0daMz7Nz5a6XVZ5B6o1hgQXXnWoP/3PH4Eihl9EUqs49HXfy2zZ"
+                 "On+VcsVcFafaPmsgQ/4xyWU2AmTl8q1If6SloUrjk2y1MHvJJOnRslHY0glJ")
 ST_B_LINE = ("$tronlink2$" + ST_B_SALT_B64 + "$" + ST_B_IV_B64
-             + "$lu55A6P2UrrrF1jhYUUF7ReEvTOqT3NONkl156gFwEI=")
+             + "$vLBu6ev3iRAt/djBnIjprqFDweCMrMDGmU06KB0Hgzo=")
 ST_B_PT_PREFIX = b'{"6ba7b810-9dad-41d1-80b4-00c04fd4'
 
 

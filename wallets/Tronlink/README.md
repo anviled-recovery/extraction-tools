@@ -12,7 +12,7 @@ Extracts a hash from the TronLink Wallet browser extension (`Local Extension Set
 The protection scheme changed completely between generations, and a migrated install can hold **both** records — the extractor reads both and emits one line per era:
 
 - **Era A — TronLink v2/v3 (2018–2019)**, record `accounts`: a long lowercase hex string. It is the wallet JSON encrypted with **AES-256-CTR** under an **unsalted OpenSSL EVP_BytesToKey-MD5** key/IV (MD5(password) chained three times: the first two digests are the key, the third is the IV). No salt and a fast KDF — but the sample in the hash is still only 32 bytes.
-- **Era B — TronLink 4.x**, record `data_accounts`: the MetaMask **browser-passworder** container — **PBKDF2-HMAC-SHA256** (10000 iterations) derives the key, **AES-256-GCM** encrypts the vault, and the blob `{"data","iv","salt"}` (base64 fields) sits in `chrome.storage.local`.
+- **Era B — TronLink 4.x**, record `data_accounts`: your password is first hashed as `sha256(password + "<trlk>")`, and the resulting hex string feeds the MetaMask **browser-passworder** container — **PBKDF2-HMAC-SHA256** (10000 iterations) derives the key, **AES-256-GCM** encrypts the vault, and the blob `{"data","iv","salt"}` (base64 fields) sits in `chrome.storage.local`.
 
 Everything else in the storage (`common`, `compressed`, `accounts_backup`, settings) is ignored. The legacy **v1 `TronLink_WALLET` localStorage record (2018)** is a different scheme and is **not supported** — if that is all you have, contact us.
 
