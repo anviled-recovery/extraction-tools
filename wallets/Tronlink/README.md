@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="tronlink-logo" src="https://avatars.githubusercontent.com/u/34857411?v=4" /> TronLink extractor
+# <img width="28" height="28" alt="ddda31ea01d2ab7567853262bf654f11b3ca7667(1)" src="https://github.com/user-attachments/assets/8abcda87-4bef-41d2-86f0-d8516017b153" /> TronLink extractor
 
 Extracts a hash from the TronLink Wallet browser extension (`Local Extension Settings\ibnejdfjmmkpcnlpebklmnkoeoihofec` in Chrome, Brave, Edge or any Chromium browser — the same Chrome Web Store build is sideloaded everywhere; there is no Firefox version). Cracked with our custom hashcat modules:
 
