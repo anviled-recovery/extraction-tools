@@ -6,7 +6,7 @@ Custom hashcat modules are not included.
 
 ## Security
 
-The extractors run locally, work offline, and do not transmit data. They read local wallet files without modifying them and display the result in the terminal and in a .txt file saved in the current directory.
+The extractors run locally, work offline, and do not transmit data. They need no third-party dependencies — a stock Python 3.8+ is enough. They read local wallet files without modifying them and display the result in the terminal and in a .txt file saved in the current directory.
 
 Wallet extractors keep only the data needed to test password candidates. Your seed phrase and private keys cannot be recovered from this data.
 
