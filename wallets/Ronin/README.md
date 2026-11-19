@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="skymavis_logo" src="https://avatars.githubusercontent.com/u/50816935?v=4" /> Ronin extractor
+# <img width="28" height="28" alt="ronin-ron-logo(1)" src="https://github.com/user-attachments/assets/a2676c35-36d1-4461-aa87-c27992981d2b" /> Ronin extractor
 
 Extracts a hash from the Ronin Wallet browser extension (Sky Mavis). Cracked with our custom hashcat module:
 
