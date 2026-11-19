@@ -27,7 +27,7 @@ The `kdf: "pbkdf2"` variant (Ethereum presale class) is detected and reported, n
 ## Requirements
 
 - Python 3.8 or newer ([python.org/downloads](https://www.python.org/downloads/)). On Windows, enable **"Add python.exe to PATH"** during installation.
-- [pycryptodome](https://pypi.org/project/pycryptodome/) (`pip install pycryptodome`) — only used by `--self-test`; extraction itself is stdlib-only.
+- No third-party packages: extraction and the self-test are pure standard library.
 
 ## Usage
 

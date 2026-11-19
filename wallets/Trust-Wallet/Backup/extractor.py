@@ -454,21 +454,103 @@ TEST_MNEMONIC = "abandon " * 11 + "about"  # the classic 12-word BIP39 phrase
 TEST_N, TEST_R, TEST_P = 16384, 8, 4       # wallet-core "default" preset
 
 
-def _synth_backup(password, salt, n=TEST_N, r=TEST_R, p=TEST_P):
-    """A complete in-memory StoredKey doc + the values needed to verify it.
-    Requires pycryptodome (AES-128-CTR, keccak-256)."""
-    from Crypto.Cipher import AES
-    from Crypto.Hash import keccak
+# ---------------------------------------------------------------- pure AES
+# compact pure-python AES-128 (for --self-test only; extraction is stdlib)
 
+def _gf_mul8(a, b):
+    p = 0
+    for _ in range(8):
+        if b & 1:
+            p ^= a
+        a = ((a << 1) ^ (0x1B if a & 0x80 else 0)) & 0xFF
+        b >>= 1
+    return p
+
+
+def _build_sbox():
+    sbox = []
+    for b in range(256):
+        inv = 0
+        if b:
+            a, n, inv = b, 254, 1  # inv = b**254 in GF(2^8)
+            while n:
+                if n & 1:
+                    inv = _gf_mul8(inv, a)
+                a = _gf_mul8(a, a)
+                n >>= 1
+        s = inv
+        for i in range(1, 5):
+            s ^= ((inv << i) | (inv >> (8 - i))) & 0xFF
+        sbox.append(s ^ 0x63)
+    return tuple(sbox)
+
+
+_AES_SBOX = _build_sbox()
+_AES_RCON = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36)
+
+
+def _aes128_key_expand(key):
+    """AES-128 key schedule -> 11 round keys (column-major bytes)."""
+    assert len(key) == 16
+    w = [list(key[4 * i:4 * i + 4]) for i in range(4)]
+    for i in range(4, 44):
+        temp = list(w[i - 1])
+        if i % 4 == 0:
+            temp = temp[1:] + temp[:1]
+            temp = [_AES_SBOX[b] for b in temp]
+            temp[0] ^= _AES_RCON[i // 4 - 1]
+        w.append([w[i - 4][j] ^ temp[j] for j in range(4)])
+    return [bytes(w[4 * r] + w[4 * r + 1] + w[4 * r + 2] + w[4 * r + 3])
+            for r in range(11)]
+
+
+def _mix_column(col):
+    a, b, c, d = col
+    xa, xb, xc, xd = (_gf_mul8(2, a), _gf_mul8(2, b),
+                      _gf_mul8(2, c), _gf_mul8(2, d))
+    return [xa ^ (xb ^ b) ^ c ^ d,
+            a ^ xb ^ (xc ^ c) ^ d,
+            a ^ b ^ xc ^ (xd ^ d),
+            (xa ^ a) ^ b ^ c ^ xd]
+
+
+def _aes_encrypt_block(round_keys, block):
+    rounds = len(round_keys) - 1
+    state = [block[i] ^ round_keys[0][i] for i in range(16)]
+    for rnd in range(1, rounds + 1):
+        state = [_AES_SBOX[b] for b in state]
+        # ShiftRows (state index i = row i%4, column i//4)
+        state = [state[r + 4 * ((c + r) % 4)]
+                 for c in range(4) for r in range(4)]
+        if rnd < rounds:
+            mixed = []
+            for c in range(4):
+                mixed += _mix_column(state[4 * c:4 * c + 4])
+            state = mixed
+        state = [state[i] ^ round_keys[rnd][i] for i in range(16)]
+    return bytes(state)
+
+
+def _aes128_ctr_crypt(key, iv, data):
+    """AES-128-CTR with a big-endian 128-bit counter starting at iv."""
+    rk = _aes128_key_expand(key)
+    out = bytearray()
+    counter = int.from_bytes(iv, "big")
+    for off in range(0, len(data), 16):
+        ks = _aes_encrypt_block(rk, counter.to_bytes(16, "big"))
+        chunk = data[off:off + 16]
+        out += bytes(a ^ b for a, b in zip(chunk, ks))
+        counter = (counter + 1) & ((1 << 128) - 1)
+    return bytes(out)
+
+
+def _synth_backup(password, salt, n=TEST_N, r=TEST_R, p=TEST_P):
+    """A complete in-memory StoredKey doc + the values needed to verify it."""
     dk = hashlib.scrypt(password.encode("utf-8"), salt=salt,
                         n=n, r=r, p=p, dklen=32, maxmem=1 << 30)
     iv = os.urandom(16)
-    cipher = AES.new(dk[:16], AES.MODE_CTR, nonce=b"",
-                     initial_value=int.from_bytes(iv, "big"))
-    ct = cipher.encrypt(TEST_MNEMONIC.encode("utf-8"))
-    k = keccak.new(digest_bits=256)
-    k.update(dk[16:32] + ct)
-    mac = k.hexdigest()
+    ct = _aes128_ctr_crypt(dk[:16], iv, TEST_MNEMONIC.encode("utf-8"))
+    mac = "00" * 32  # not needed by the 90023 prefix witness
 
     doc = {
         "version": 3,
@@ -501,34 +583,25 @@ def _scan_doc(doc):
         os.unlink(tmp)
 
 
-def _keccak256(data):
-    from Crypto.Hash import keccak
-    k = keccak.new(digest_bits=256)
-    k.update(data)
-    return k.hexdigest()
-
-
 def self_test():
-    try:
-        from Crypto.Cipher import AES  # noqa: F401
-        from Crypto.Hash import keccak  # noqa: F401
-        have_crypto = True
-    except ImportError:
-        have_crypto = False
-        print("note: pycryptodome is not installed — skipping the "
-              "encryption round-trip checks")
+    # everything below is stdlib + the pure-python AES-128 above —
+    # no third-party packages needed
 
     def _ctr_dec(key, iv_hex, ct_hex):
-        return AES.new(key, AES.MODE_CTR, nonce=b"",
-                       initial_value=int.from_bytes(
-                           bytes.fromhex(iv_hex), "big")).decrypt(
-                           bytes.fromhex(ct_hex))
+        return _aes128_ctr_crypt(key, bytes.fromhex(iv_hex),
+                                 bytes.fromhex(ct_hex))
+
+    # FIPS-197 AES-128 known-answer: the pure-python AES must be exact
+    assert _aes_encrypt_block(
+        _aes128_key_expand(bytes(range(16))),
+        bytes.fromhex("00112233445566778899aabbccddeeff")).hex() == \
+        "69c4e0d86a7b0430d8cdb78070b4c55a"
 
     def _mnemonic_shape(pt):
         return (all(c == 0x20 or 0x61 <= c <= 0x7a for c in pt)
                 and pt[0] != 0x20 and b" " in pt and b"  " not in pt)
 
-    if have_crypto:
+    if True:
         # --- end-to-end: synthesize a current-era backup and extract it
         doc, dk, iv, ct, mac = _synth_backup(TEST_PASSWORD, os.urandom(32))
         res = _scan_doc(doc)
