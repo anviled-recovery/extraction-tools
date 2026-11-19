@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="myetherwallet_logo" src="https://avatars.githubusercontent.com/u/24321658?v=4" /> MyEtherWallet keystore extractor
+# <img width="28" height="28" alt="myetherwallet_logo" src="https://avatars.githubusercontent.com/u/24321658?v=4" /> MyEtherWallet (.json) extractor
 
 Extracts a hash from a MyEtherWallet **keystore** file (Web3 Secret Storage v3 JSON, usually named `UTC--<date>--<address>`). Cracked with our custom hashcat module:
 
