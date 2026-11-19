@@ -1,1 +1,65 @@
+# <img width="28" height="28" alt="safepal_logo" src="https://avatars.githubusercontent.com/u/52519650?v=4" /> SafePal extractor
 
+Extracts a hash from the SafePal Wallet browser extension. Cracked with our custom hashcat module:
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `90030` | `$safepal-short$<salt>$<iv>$<first 32 data bytes>` | **Seedless**: only the salt, IV and a 32-byte ciphertext sample — verification is a prefix witness, the rest of the vault never leaves your machine |
+
+## How SafePal protects your wallet
+
+The extension's keyrings live in the chrome.storage record `keyringState`, where the `vault` blob is a **verbatim copy of MetaMask's browser-passworder v2**: **PBKDF2-HMAC-SHA256** (always **10000** iterations) derives the key, **AES-256-GCM** encrypts the keyring array, and the blob `{"data","iv","salt"}` (base64 fields) holds it. There is no `keyMetadata` and no iteration era — the same scheme since launch (verified against the production CRX 2.42.0, with the caller chain traced from `persistAllKeyrings` to the vendored passworder module).
+
+The password witness needs no MAC: a wrong key essentially never decrypts the first 32 bytes into a keyring-array prefix (`[{"type":"HD Key Tree","data":{"…` for mnemonic wallets, `[{"type":"Simple Key Pair","data…` for private-key ones).
+
+## What it does
+
+- Finds SafePal storage automatically: Chrome / Brave / Edge (`lgmpcpglpngdoalbgeoldeajfclnhafa`) under `Local Extension Settings`. SafePal has no official Firefox build.
+- One hash per profile, labeled `[Mode] 90030`.
+- Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
+- Windows, macOS or Linux. No third-party packages.
+
+## Requirements
+
+- Python 3.8 or newer ([python.org/downloads](https://www.python.org/downloads/)). On Windows, enable **"Add python.exe to PATH"** during installation.
+
+## Usage
+
+1. Open a terminal in this directory and run:
+
+   ```
+   python extractor.py
+   ```
+
+2. Choose a mode with the up/down arrow keys and press Enter:
+
+   ```
+   Select mode: (up/down, Enter)
+   > Auto (recommended)
+     Manual
+   ```
+
+3. **Auto**: the extractor lists the detected storage locations. **Manual**: a folder-selection window opens — pick the extension storage directory.
+4. The hash line(s) are saved to `safepal-hash.txt` next to the script and labeled with their `[Mode]` (`90030`). In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file.
+5. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
+
+## Troubleshooting
+
+- **"No SafePal Wallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
+- **"could not copy … — close the browser and run again"** — the browser is holding LevelDB files open. Close it and retry.
+- **"no SafePal vault records found"** — the profile has no `keyringState` record (the wallet was never set up there).
+
+## Support flags
+
+Usually not needed — for guided support sessions only:
+
+| Flag | Effect |
+| --- | --- |
+| `--dir PATH` | Scan a specific storage directory, skip the menu |
+| `--all` | Extract from every detected installation without prompting |
+| `--output FILE` | Save the result to a custom file |
+| `--self-test` | Verify the output format |
+
+## Security
+
+Never send the wallet storage itself — only the hash line. The hash is the salt, the IV and **32 bytes of ciphertext**: a harmless sample that can verify a password but exposes nothing on its own.
