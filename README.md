@@ -24,7 +24,7 @@ Each application has its own directory containing the extractor source code, ins
 1. Download this repository using **Code → Download ZIP**.
 2. Extract the archive.
 3. Open the directory for your wallet or password manager.
-4. Follow its README.md to install Python dependencies and run the extractor.
+4. Follow its README.md to run the extractor.
 5. Copy the result from the terminal or use the generated `.txt` file.
 
 Windows and macOS are supported. Python is required; additional dependencies vary by extractor.
