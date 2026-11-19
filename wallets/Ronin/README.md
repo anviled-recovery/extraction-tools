@@ -4,7 +4,7 @@ Extracts a hash from the Ronin Wallet browser extension (Sky Mavis). Cracked wit
 
 | Mode | Format | Meaning |
 | --- | --- | --- |
-| `90024` | `$metamask-short$<salt>$<iv>$<first 32 data bytes>` | **Seedless**: only the salt, IV and a 32-byte ciphertext sample — verification is a prefix witness, the rest of the vault never leaves your machine |
+| `90024` | `$ronin-short$<salt>$<iv>$<first 32 data bytes>` | **Seedless**: only the salt, IV and a 32-byte ciphertext sample — verification is a prefix witness, the rest of the vault never leaves your machine |
 
 ## How Ronin protects your wallet
 

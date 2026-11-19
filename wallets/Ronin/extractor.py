@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Ronin Wallet extractor — emits $metamask-short$ hashes (mode 90024).
+"""Ronin Wallet extractor — emits $ronin-short$ hashes (mode 90024).
 
 Ronin Wallet (Sky Mavis browser extension) stores its vault as a
 browser-passworder blob: PBKDF2-HMAC-SHA256 (always 10000 iterations) +
@@ -19,7 +19,7 @@ rest of the vault never leaves the machine.
 
 Hash grammar:
 
-    $metamask-short$<salt b64 32B>$<iv b64 16B>$<first 32 data bytes b64>
+    $ronin-short$<salt b64 32B>$<iv b64 16B>$<first 32 data bytes b64>
 """
 
 import argparse
@@ -69,8 +69,8 @@ BROWSER_LABELS = {
 # ------------------------------------------------------------------ hashing
 
 def format_hash(salt_b64, iv_b64, data_bytes):
-    """$metamask-short$<salt_b64>$<iv_b64>$<first 32 data bytes b64>."""
-    return "$metamask-short$%s$%s$%s" % (
+    """$ronin-short$<salt_b64>$<iv_b64>$<first 32 data bytes b64>."""
+    return "$ronin-short$%s$%s$%s" % (
         salt_b64, iv_b64, base64.b64encode(data_bytes[:32]).decode())
 
 
@@ -975,9 +975,9 @@ ST_BLOB_A_B64 = ("ijF2frGKaYO1ClmCrwvMLABR73BDn6aQzc6laYsBS9Pr+oCsudkyCW3lUIgLZY
                  "F4GzsuwXTeVhb6lFCn5Fpif7CabYTVa12LxFhtv2HJQ96wW/G0OxCcGGg9/+JQ=")
 ST_BLOB_B_B64 = ("iitLPb2FbY+7BVGAkkiXEUNR7HBMmqifjM6maYQERdyq+oOsttw8BizlU4gEYI8E1dw8S"
                  "Fj4CS5aVOntfUHKNgUi2q40LIdzcbzu3hMlAMXgZA==")
-ST_LINE_A = ("$metamask-short$" + ST_SALT_B64 + "$" + ST_IV_B64
+ST_LINE_A = ("$ronin-short$" + ST_SALT_B64 + "$" + ST_IV_B64
              + "$ijF2frGKaYO1ClmCrwvMLABR73BDn6aQzc6laYsBS9M=")
-ST_LINE_B = ("$metamask-short$" + ST_SALT_B64 + "$" + ST_IV_B64
+ST_LINE_B = ("$ronin-short$" + ST_SALT_B64 + "$" + ST_IV_B64
              + "$iitLPb2FbY+7BVGAkkiXEUNR7HBMmqifjM6maYQERdw=")
 ST_PT_A_PREFIX = b'"{\\"mnemonic\\":\\"'
 
@@ -1001,10 +1001,10 @@ def self_test():
     assert h_a == ST_LINE_A, h_a
     assert h_b == ST_LINE_B, h_b
 
-    # --- grammar: $metamask-short$ + 3 b64 fields, ct sample exactly 32 bytes
+    # --- grammar: $ronin-short$ + 3 b64 fields, ct sample exactly 32 bytes
     for h in (h_a, h_b):
         parts = h.split("$")
-        assert parts[0] == "" and parts[1] == "metamask-short" \
+        assert parts[0] == "" and parts[1] == "ronin-short" \
             and len(parts) == 5, h
         s, i, c = (base64.b64decode(f, validate=True) for f in parts[2:])
         assert len(s) == 32 and len(i) == 16 and len(c) == 32
@@ -1084,7 +1084,7 @@ def main():
         pass
 
     parser = argparse.ArgumentParser(
-        description="Extract $metamask-short$ hashes from the Ronin Wallet "
+        description="Extract $ronin-short$ hashes from the Ronin Wallet "
                     "browser extension. Offline, read-only.")
     parser.add_argument("--dir", metavar="PATH",
                         help="scan a specific extension storage directory "
