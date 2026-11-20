@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="okx_wallet_logo" src="https://avatars.githubusercontent.com/u/120148534?v=4" /> OKX Wallet extractor
+# <img width="28" height="28" alt="A60595EC12C04739(1)" src="https://github.com/user-attachments/assets/11cb7b03-7b65-4fb6-8315-53f39bcd5c25" /> OKX Wallet extractor
 
 Extracts a hash from the OKX Wallet browser extension. Cracked with our custom hashcat module:
 
