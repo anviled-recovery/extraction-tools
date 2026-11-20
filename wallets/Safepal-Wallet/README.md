@@ -8,7 +8,9 @@ Extracts a hash from the SafePal Wallet browser extension. Cracked with our cust
 
 ## How SafePal protects your wallet
 
-The extension's keyrings live in the chrome.storage record `keyringState`, where the `vault` blob is a **verbatim copy of MetaMask's browser-passworder v2**: **PBKDF2-HMAC-SHA256** (always **10000** iterations) derives the key, **AES-256-GCM** encrypts the keyring array, and the blob `{"data","iv","salt"}` (base64 fields) holds it. There is no `keyMetadata` and no iteration era — the same scheme since launch (verified against the production CRX 2.42.0, with the caller chain traced from `persistAllKeyrings` to the vendored passworder module).
+The extension's keyrings live in the chrome.storage record `keyringState`, where the blobs are a **verbatim copy of MetaMask's browser-passworder v2**: **PBKDF2-HMAC-SHA256** (always **10000** iterations) derives the key, **AES-256-GCM** encrypts, and each blob `{"data","iv","salt"}` (base64 fields) holds it. There is no `keyMetadata` and no iteration era — the same scheme since launch (verified against the production CRX 2.42.0, with the caller chain traced from `persistAllKeyrings` to the vendored passworder module).
+
+Two crackable blobs live in the record: **`booted`** (an encryption of the constant string `"true"` — the cleanest possible witness, preferred by the extractor) and **`vault`** (the keyring array; used when `booted` is missing).
 
 The password witness needs no MAC: a wrong key essentially never decrypts the first 32 bytes into a keyring-array prefix (`[{"type":"HD Key Tree","data":{"…` for mnemonic wallets, `[{"type":"Simple Key Pair","data…` for private-key ones).
 

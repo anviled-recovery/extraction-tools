@@ -127,7 +127,7 @@ def parse_passworder_blob(obj):
             return None
         out[name] = raw
         out[name + "_bytes"] = dec
-    if len(out["data_bytes"]) < 32:   # needs at least the 32-byte sample
+    if len(out["data_bytes"]) < 9:   # 32-byte vault sample or 20-byte booted
         return None
     if len(out["iv_bytes"]) != 16:
         return None
@@ -139,28 +139,20 @@ def parse_passworder_blob(obj):
 
 
 def parse_keyring_state_record(value):
-    """Rabby `keyringState` record -> (passworder blob, iterations), or None.
+    """SafePal `keyringState` record -> (passworder blob, iterations).
 
-    The blob carries the encryption parameters; iterations follow the
-    keyMetadata era rule (default 10000)."""
+    Prefers the `booted` blob (its plaintext is the constant "true" —
+    the cleanest possible witness) and falls back to `vault`."""
     obj = _json_layers(value)
     if not isinstance(obj, dict):
         return None
-    blob = obj.get("vault")
+    blob = obj.get("booted") or obj.get("vault")
     if blob is None:
         return None
     parsed = parse_passworder_blob(blob)
     if parsed is None:
         return None
-    rounds = DEFAULT_ROUNDS
-    meta = parsed.get("keyMetadata")
-    if isinstance(meta, dict):
-        params = meta.get("params")
-        if isinstance(params, dict):
-            it = params.get("iterations")
-            if isinstance(it, int) and it > 0:
-                rounds = it
-    return parsed, rounds
+    return parsed, DEFAULT_ROUNDS
 
 
 def copy_to_temp(src_dir, dst):
@@ -940,6 +932,9 @@ ST_BLOB_A_B64 = ("7hd0+wVcQFplj/10N0z19hsJU79v1KzxAa5X8wOtBQqt5ZcA0ML1Ubh02u8qlU
                  "D8rixfdNqA2xQ2Gw5jfYhqD8prOpNIhV3U1OBInUfYF4=")
 ST_LINE_A = ("$safepal-short$" + ST_SALT_A_B64 + "$" + ST_IV_A_B64
              + "$7hd0+wVcQFplj/10N0z19hsJU79v1KzxAa5X8wOtBQo=")
+ST_BOOTED_B64 = "wR4j6kGNjIF6hCCtMDixHyu4qPw="
+ST_BOOTED_LINE = ("$safepal-short$" + ST_SALT_A_B64 + "$" + ST_IV_A_B64
+                  + "$" + ST_BOOTED_B64)
 
 
 def self_test():
@@ -985,6 +980,20 @@ def self_test():
     # junk is rejected
     assert parse_keyring_state_record(b"\x01not json") is None
     assert parse_keyring_state_record(b'\x01{"vault": 5}') is None
+
+    # --- 3b. booted is preferred over vault, and its plaintext is "true"
+    booted_obj = {"data": ST_BOOTED_B64, "iv": ST_IV_A_B64,
+                  "salt": ST_SALT_A_B64}
+    state_b = json.dumps({"booted": json.dumps(booted_obj),
+                          "vault": blob_a_inner})
+    parsed = parse_keyring_state_record(b"\x01" + state_b.encode())
+    assert parsed is not None and parsed[0]["data"] == ST_BOOTED_B64, parsed
+    h_boot = format_hash(parsed[0]["salt"], parsed[0]["iv"],
+                         parsed[0]["data_bytes"])
+    assert h_boot == ST_BOOTED_LINE, h_boot
+    pt_b = _gcm_open(key, base64.b64decode(ST_IV_A_B64),
+                     base64.b64decode(ST_BOOTED_B64))
+    assert pt_b == b"true", pt_b
 
     # --- 4. end-to-end through a synthetic LevelDB .log
     with tempfile.TemporaryDirectory() as td:
