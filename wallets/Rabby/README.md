@@ -64,7 +64,3 @@ Usually not needed — for guided support sessions only:
 | `--all` | Extract from every detected installation without prompting |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
-
-## Security
-
-Never send the wallet storage itself — only the hash line. The hash is the salt, the IV and **32 bytes of ciphertext**: a harmless sample that can verify a password but exposes nothing on its own.
