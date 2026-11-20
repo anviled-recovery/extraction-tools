@@ -15,7 +15,7 @@ Rabby is built on MetaMask's **browser-passworder**: **PBKDF2-HMAC-SHA256** deri
 | v0.3 (2021) → v0.93.27 (Apr 2025) | 10000 | none |
 | v0.93.28+ (May 2025) | 900000 | `keyMetadata.params.iterations` |
 
-The extractor reads `keyMetadata` when present and otherwise assumes 10000, emitting a `rounds=N` field only for the 900000 era (old blobs are never migrated, so both eras occur on current installs).
+The extractor reads `keyMetadata` when present and otherwise assumes 10000, emitting a `rounds=N` field only for the 900000 era (old blobs are never migrated, so both eras occur on current installs). Two crackable blobs live in the record: **`booted`** (an encryption of the constant `"true"` — the cleanest witness, preferred) and **`vault`** (the keyring array; fallback).
 
 ## What it does
 

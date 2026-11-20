@@ -132,7 +132,7 @@ def parse_passworder_blob(obj):
             return None
         out[name] = raw
         out[name + "_bytes"] = dec
-    if len(out["data_bytes"]) < 32:   # needs at least the 32-byte sample
+    if len(out["data_bytes"]) < 9:   # 32-byte vault sample or 20-byte booted
         return None
     if len(out["iv_bytes"]) != 16:
         return None
@@ -151,7 +151,7 @@ def parse_keyring_state_record(value):
     obj = _json_layers(value)
     if not isinstance(obj, dict):
         return None
-    blob = obj.get("vault")
+    blob = obj.get("booted") or obj.get("vault")
     if blob is None:
         return None
     parsed = parse_passworder_blob(blob)
@@ -956,6 +956,9 @@ ST_BLOB_C_B64 = ("iEHaRiU61CIiWi0dGUzcBswtLpX5mffVeDmP/LB1Xe4PnUWD3ebnkOYDzOdh01
                  "Bi6nTL9+ddz9itFub3ARVu32B/7bFZpFgTqa1a9C4=")
 ST_LINE_A = ("$rabby-short$" + ST_SALT_A_B64 + "$" + ST_IV_A_B64
              + "$7hd0+wVcQFplj/10N0z19hsJU79v1KzxAa5X8wOtBQo=")
+ST_BOOTED_B64 = "wR4j6kGNjIF6hCCtMDixHyu4qPw="
+ST_BOOTED_LINE = ("$rabby-short$" + ST_SALT_A_B64 + "$" + ST_IV_A_B64
+                  + "$" + ST_BOOTED_B64)
 ST_LINE_B = ("$rabby-short$rounds=900000$" + ST_SALT_B_B64 + "$" + ST_IV_B_B64
              + "$expx1HdgdOvsvrTZbDjbSkQDxIAU1y3PoY+R/9QlmQw=")
 ST_LINE_C = ("$rabby-short$" + ST_SALT_C_B64 + "$" + ST_IV_C_B64
@@ -1029,6 +1032,20 @@ def self_test():
     # junk is rejected
     assert parse_keyring_state_record(b"\x01not json") is None
     assert parse_keyring_state_record(b'\x01{"vault": 5}') is None
+
+    # --- 3b. booted is preferred over vault, and its plaintext is "true"
+    booted_obj = {"data": ST_BOOTED_B64, "iv": ST_IV_A_B64,
+                  "salt": ST_SALT_A_B64}
+    state_bt = json.dumps({"booted": json.dumps(booted_obj),
+                           "vault": blob_a_inner})
+    parsed = parse_keyring_state_record(b"\x01" + state_bt.encode())
+    assert parsed is not None and parsed[0]["data"] == ST_BOOTED_B64, parsed
+    h_boot = format_hash(parsed[0]["salt"], parsed[0]["iv"],
+                         parsed[0]["data_bytes"], parsed[1])
+    assert h_boot == ST_BOOTED_LINE, h_boot
+    pt_bt = _gcm_open(key_a, base64.b64decode(ST_IV_A_B64),
+                      base64.b64decode(ST_BOOTED_B64))
+    assert pt_bt == b"true", pt_bt
 
     # --- 4. end-to-end through a synthetic LevelDB .log
     with tempfile.TemporaryDirectory() as td:
