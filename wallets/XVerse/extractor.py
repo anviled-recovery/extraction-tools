@@ -32,6 +32,7 @@ string itself. Cracking requires hashcat v8.0.0 or newer (argon2).
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -42,7 +43,9 @@ import tempfile
 import threading
 
 MODE = 90036
-OUTPUT_NAME = "xverse-hash.txt"
+MODE_A = 90037
+OUTPUT_NAME = "xverse-hash.txt"      # eras b/c (current)
+OUTPUT_NAME_A = "xverse-a-hash.txt"  # era a (legacy 2021-2022)
 
 XVERSE_EXTENSION_ID = "idnnbdplmphpflfnlkomgpfbpcgelopg"
 LES_NAME = "Local Extension Settings"
@@ -72,10 +75,21 @@ ERA_LABELS = {"b": "Xverse SeedVault (era b)", "c": "Xverse MasterVault (era c)"
 RECORD_SALTS = {"b": b"passwordSalt", "c": b"vault::passwordSalt"}
 RECORD_BLOBS = {"b": b"encryptedKey", "c": b"vault::encryptionVault"}
 
+# era a (legacy): the blob lives in the `persist:walletState` chrome.storage
+# record (field `encryptedSeed`), but its argon2 salt is the plain `salt`
+# key of the extension's DOM localStorage (a DIFFERENT LevelDB: the
+# profile's "Local Storage\leveldb" next to "Local Extension Settings")
+DOM_LS_DIRNAME = os.path.join("Local Storage", "leveldb")
+
 # the era-B/C passwordHash of the self-test fixture (GPU-validated);
 # stdlib has no argon2, so the self-test verifies the cipher chain from
 # this known derived key instead of re-deriving it
 ST_PASSWORD_HASH = "5a73ef25268b50d621c3975352b84bb5"
+
+# same for era A: the argon2i hash of the fixture (GPU-validated); the
+# PBKDF2 + HMAC chain below it IS stdlib and gets verified end-to-end
+ST_ARGON2I_HASH = ("152a7d596602f9997ce32b70e20dcc6f52e5ea345beec5360f985"
+                   "22986eac16832f23818472c5d72af451b256a9f69ac")
 
 
 # ------------------------------------------------------------------ hashing
@@ -147,6 +161,55 @@ def parse_blob_record(value):
     return {"iv_hex": iv_hex, "ct32": ct32}
 
 
+def format_hash_a(ls_salt, salt16_hex, hmac_hex, ct):
+    return "$xverse-a$%s$%s$%s$%s" % (ls_salt, salt16_hex, hmac_hex, ct.hex())
+
+
+def parse_ls_salt(value):
+    """DOM localStorage `salt` value -> 32-char hex string, or None.
+    DOM localStorage values are prefixed: 0x01 = utf-8, 0x00 = utf-16-le."""
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, (bytes, bytearray)) and len(value) > 1:
+        value = bytes(value)
+        try:
+            if value[0] == 0x01:
+                text = value[1:].decode("utf-8", "strict")
+            elif value[0] == 0x00:
+                text = value[1:].decode("utf-16-le", "strict")
+            else:
+                return None
+        except UnicodeDecodeError:
+            return None
+    else:
+        return None
+    text = text.strip().strip('"')
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", text):
+        return None
+    return text.lower()
+
+
+def parse_encrypted_seed(value):
+    """`persist:walletState` record -> {salt16_hex, hmac_hex, ct}, or None.
+    redux-persist stores the hex blob as a JSON string field; the blob is
+    hex(salt16 || hmac32 || ct) with ct = 32 bytes (12 words) or 48 (24)."""
+    obj = _json_layers(value)
+    if not isinstance(obj, dict):
+        return None
+    seed = _json_layers(obj.get("encryptedSeed"))
+    if not isinstance(seed, str):
+        return None
+    if len(seed) < 160 or len(seed) % 2 != 0:
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]+", seed):
+        return None
+    ct = bytes.fromhex(seed[96:])
+    if len(ct) not in (32, 48):
+        return None
+    return {"salt16_hex": seed[:32].lower(), "hmac_hex": seed[32:96].lower(),
+            "ct": ct}
+
+
 def copy_to_temp(src_dir, dst):
     """Copy a (possibly locked) LevelDB folder; returns the list of file
     paths that could not be copied. The originals are only read."""
@@ -167,11 +230,14 @@ def copy_to_temp(src_dir, dst):
 
 
 def scan_dir(db_dir):
-    """Scan an Xverse extension LevelDB directory for the era-B/C vault
-    records. The folder is copied to a temporary directory first so a
+    """Scan an Xverse extension LevelDB directory for the era-A/B/C vault
+    records (era A also reads the profile's DOM localStorage LevelDB next
+    door). The folders are copied to a temporary directory first so a
     running browser's file locks cannot break the read."""
     salts = {"b": [], "c": []}
     blobs = {"b": [], "c": []}
+    a_salts = []
+    a_blobs = []
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
@@ -179,6 +245,11 @@ def scan_dir(db_dir):
             if not isinstance(key, bytes):
                 continue
             name = key.split(b"\x00\x01")[-1]
+            if name == b"persist:walletState":
+                seed = parse_encrypted_seed(value)
+                if seed is not None and seed not in a_blobs:
+                    a_blobs.append(seed)
+                continue
             for era in ("b", "c"):
                 if name == RECORD_SALTS[era]:
                     s = parse_salt_record(value)
@@ -188,9 +259,40 @@ def scan_dir(db_dir):
                     b = parse_blob_record(value)
                     if b is not None and b not in blobs[era]:
                         blobs[era].append(b)
+    # era A: the argon2 salt lives in the DOM localStorage LevelDB
+    dom_dir = os.path.join(os.path.dirname(os.path.dirname(db_dir)),
+                           DOM_LS_DIRNAME)
+    if os.path.isdir(dom_dir):
+        with tempfile.TemporaryDirectory() as tmp:
+            failures += ["Local Storage/" + f
+                         for f in copy_to_temp(dom_dir, tmp)]
+            for key, value in leveldb_payloads(tmp):
+                if not isinstance(key, bytes):
+                    continue
+                if key.endswith(b"\x00\x01salt") or key == b"salt":
+                    s = parse_ls_salt(value)
+                    if s is not None and s not in a_salts:
+                        a_salts.append(s)
     entries = []
     seen = set()
     warns = []
+    if a_blobs and not a_salts:
+        warns.append("persist:walletState record found but no localStorage "
+                     "salt (era a)")
+    if a_salts and not a_blobs:
+        warns.append("localStorage salt found but no persist:walletState "
+                     "record (era a)")
+    if len(a_salts) > 1:
+        warns.append("multiple localStorage salt values found, pairing "
+                     "each with every legacy blob")
+    for s in a_salts:
+        for bl in a_blobs:
+            h = format_hash_a(s, bl["salt16_hex"], bl["hmac_hex"], bl["ct"])
+            if h in seen:
+                continue
+            seen.add(h)
+            entries.append({"hash": h, "mode": MODE_A,
+                            "where": "Xverse legacy (era a)"})
     for era in ("b", "c"):
         if salts[era] and not blobs[era]:
             warns.append("%s record found but no %s"
@@ -956,6 +1058,20 @@ ST_LINE_C = ("$xverse$c$" + ST_SALT_STR + "$" + ST_IV_HEX
 ST_PT_C = (b'{"seedEncryptionKey":"a10a55acf6aab87d8800a3ed19c57fe4",'
            b'"dataEncryptionKey":"547d16e746318abc029ded50033fbb57"}')
 
+# era A (legacy): localStorage salt + hex(salt16 || hmac32 || ct) blob
+ST_LS_SALT = "000102030405060708090a0b0c0d0e0f"
+ST_BLOB_A1 = ("000102030405060708090a0b0c0d0e0f"
+              "95e1fb1d5819ecf67aa59841c4cd36167e7c85af4542919406604ff3ae42acb1"
+              "e98153feb917447181271c81b0676bd24523145cfc1a03d43ba5bcdef9c60cf7")
+ST_LINE_A1 = ("$xverse-a$" + ST_LS_SALT + "$" + ST_BLOB_A1[:32] + "$"
+              + ST_BLOB_A1[32:96] + "$" + ST_BLOB_A1[96:])
+ST_BLOB_A2 = ("000102030405060708090a0b0c0d0e0f"
+              "a5a737c6e1493d28ca63dd66d64611a86aaea570dafb5b22741f5d9d5e0ca087"
+              "e98153feb917447181271c81b0676bd2859d519edfefe1428e8af8588270"
+              "c6ab2fe87bf3e0221543830ed747cddaf17b")
+ST_LINE_A2 = ("$xverse-a$" + ST_LS_SALT + "$" + ST_BLOB_A2[:32] + "$"
+              + ST_BLOB_A2[32:96] + "$" + ST_BLOB_A2[96:])
+
 
 def self_test():
     # --- pure-python AES sanity: FIPS-197 AES-256 vector
@@ -994,6 +1110,61 @@ def self_test():
     assert pt == ST_PT_C, pt
     assert _gcm_open(vault_key("00" * 32), bytes.fromhex(ST_IV_HEX),
                      bytes.fromhex(ST_BLOB_B)[16:]) is None
+
+    # --- 2b. era A record parsing + PBKDF2/HMAC chain (from the known
+    # argon2i hash; argon2 itself was GPU-validated)
+    for value in (b"\x01" + ST_LS_SALT.encode(),
+                  b"\x00" + ST_LS_SALT.encode("utf-16-le"),
+                  ST_LS_SALT):
+        assert parse_ls_salt(value) == ST_LS_SALT, value
+    assert parse_ls_salt(b"\x01" + ST_LS_SALT[:-1].encode()) is None
+    assert parse_ls_salt(b"\x02" + ST_LS_SALT.encode()) is None
+    assert parse_ls_salt(None) is None
+
+    persist = json.dumps({"encryptedSeed": json.dumps(ST_BLOB_A1),
+                          "other": "{}"})
+    a1 = parse_encrypted_seed(b"\x01" + persist.encode())
+    assert a1 is not None
+    assert a1["salt16_hex"] == ST_LS_SALT
+    assert a1["ct"].hex() == ST_BLOB_A1[96:]
+    # rejections: missing field, truncated, odd length, non-hex
+    assert parse_encrypted_seed(b'\x01{"other": "{}"}') is None
+    assert parse_encrypted_seed(b"\x01not json") is None
+    bad = json.dumps({"encryptedSeed": json.dumps(ST_BLOB_A1[:100])})
+    assert parse_encrypted_seed(bad) is None
+    bad = json.dumps({"encryptedSeed": json.dumps(ST_BLOB_A1 + "0")})
+    assert parse_encrypted_seed(bad) is None
+    bad = json.dumps({"encryptedSeed": json.dumps("zz" + ST_BLOB_A1[2:])})
+    assert parse_encrypted_seed(bad) is None
+
+    # PBKDF2-HMAC-SHA512(utf8(argon2i-hex), salt16, 100000) -> macKey
+    # -> HMAC-SHA256(macKey, salt16 || ct) == stored hmac (both blobs)
+    for blob_hex in (ST_BLOB_A1, ST_BLOB_A2):
+        salt16 = bytes.fromhex(blob_hex[:32])
+        mac_hex = blob_hex[32:96]
+        ct = bytes.fromhex(blob_hex[96:])
+        dk = hashlib.pbkdf2_hmac("sha512", ST_ARGON2I_HASH.encode(),
+                                 salt16, 100000, 32)
+        mac = hmac.new(dk[16:32], salt16 + ct, hashlib.sha256).hexdigest()
+        assert mac == mac_hex, blob_hex[:16]
+
+    # --- 3b. era A hash lines match the GPU-cracked lines
+    assert format_hash_a(ST_LS_SALT, a1["salt16_hex"], a1["hmac_hex"],
+                         a1["ct"]) == ST_LINE_A1
+    a2 = parse_encrypted_seed(json.dumps(
+        {"encryptedSeed": json.dumps(ST_BLOB_A2)}))
+    assert format_hash_a(ST_LS_SALT, a2["salt16_hex"], a2["hmac_hex"],
+                         a2["ct"]) == ST_LINE_A2
+
+    # --- grammar: $xverse-a$ls32$salt16_32$hmac64$ct64|96
+    for line in (ST_LINE_A1, ST_LINE_A2):
+        parts = line.split("$")
+        assert parts[0] == "" and parts[1] == "xverse-a" and len(parts) == 6
+        assert len(parts[2]) == 32 and len(parts[3]) == 32
+        assert len(parts[4]) == 64
+        assert len(parts[5]) in (64, 96)
+        for f in parts[2:]:
+            bytes.fromhex(f)
 
     # --- 3. hash lines from the fixture blobs match the GPU-cracked lines
     assert format_hash("b", ST_SALT_STR, ST_IV_HEX, b["ct32"]) == ST_LINE_B
@@ -1035,6 +1206,37 @@ def self_test():
         res = scan_dir(td)
     assert res["hashes"] == [] and "no encryptedKey" in res["note"], res
 
+    # --- 5b. era A end-to-end: LES (persist:walletState) + DOM localStorage
+    # (salt) in the profile layout, plus era-b/c records alongside
+    with tempfile.TemporaryDirectory() as td:
+        les = os.path.join(td, "Default", LES_NAME, XVERSE_EXTENSION_ID)
+        dom = os.path.join(td, "Default", DOM_LS_DIRNAME)
+        os.makedirs(les)
+        os.makedirs(dom)
+        _write_log(os.path.join(les, "000003.log"), [
+            (_key(b"persist:walletState"), b"\x01" + persist.encode()),
+            (_key(b"passwordSalt"), b"\x01" + json.dumps(ST_SALT_STR).encode()),
+            (_key(b"encryptedKey"), b"\x01" + json.dumps(ST_BLOB_B).encode()),
+        ])
+        _write_log(os.path.join(dom, "000003.log"), [
+            (b"_chrome-extension://" + XVERSE_EXTENSION_ID.encode()
+             + b"\x00\x01salt", b"\x01" + ST_LS_SALT.encode()),
+        ])
+        res = scan_dir(les)
+    hashes = sorted(e["hash"] for e in res["hashes"])
+    assert hashes == sorted([ST_LINE_A1, ST_LINE_B]), res
+    modes = sorted(e["mode"] for e in res["hashes"])
+    assert modes == sorted([MODE, MODE_A]), res
+
+    # era A blob without the DOM salt -> warn note, no era-a line
+    with tempfile.TemporaryDirectory() as td:
+        les = os.path.join(td, "Default", LES_NAME, XVERSE_EXTENSION_ID)
+        os.makedirs(les)
+        _write_log(os.path.join(les, "000003.log"),
+                   [(_key(b"persist:walletState"), b"\x01" + persist.encode())])
+        res = scan_dir(les)
+    assert res["hashes"] == [] and "no localStorage salt" in res["note"], res
+
     # no Xverse records at all -> no hash, note
     with tempfile.TemporaryDirectory() as td:
         _write_log(os.path.join(td, "000003.log"),
@@ -1069,8 +1271,10 @@ def main():
                         help="extract from every detected installation "
                              "without prompting")
     parser.add_argument("--output", metavar="FILE", default=None,
-                        help="where to save the result (default: "
-                             + OUTPUT_NAME + " next to the script)")
+                        help="where to save the era-b/c result (default: "
+                             + OUTPUT_NAME + " next to the script; "
+                             "legacy era-a lines always go to "
+                             + OUTPUT_NAME_A + ")")
     parser.add_argument("--self-test", action="store_true",
                         help="verify the output format and exit")
     args = parser.parse_args()
@@ -1148,6 +1352,7 @@ def main():
         return 1
 
     lines = []
+    lines_a = []
     box = ["Successfully extracted!", ""]
     seen = set()
     for path, where, h, mode in all_hashes:
@@ -1163,19 +1368,37 @@ def main():
             box.append("[Hash] (too long to display - in the saved file)")
         box.append("[Mode] %d" % mode)
         box.append("")
-        lines.append(h)
+        (lines_a if mode == MODE_A else lines).append(h)
 
-    output = args.output or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), OUTPUT_NAME)
-    try:
-        with open(output, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-    except OSError:
-        output = os.path.join(os.getcwd(), OUTPUT_NAME)
-        with open(output, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    outputs = []
+    if lines:
+        out_bc = args.output or os.path.join(script_dir, OUTPUT_NAME)
+        try:
+            with open(out_bc, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError:
+            out_bc = os.path.join(os.getcwd(), OUTPUT_NAME)
+            with open(out_bc, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        outputs.append(out_bc)
+    if lines_a:
+        out_a = os.path.join(script_dir, OUTPUT_NAME_A)
+        try:
+            with open(out_a, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines_a) + "\n")
+        except OSError:
+            out_a = os.path.join(os.getcwd(), OUTPUT_NAME_A)
+            with open(out_a, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines_a) + "\n")
+        outputs.append(out_a)
 
-    box.append("Saved to %s" % output)
+    for o in outputs:
+        box.append("Saved to %s" % o)
+    if lines and lines_a:
+        box.append("")
+        box.append("Note: era-a (legacy) and era-b/c lines are different "
+                   "hashcat modes - send both files, we handle the split.")
     print_box(box)
     return 0
 
