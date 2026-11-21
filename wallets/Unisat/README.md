@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="unisat_wallet_logo" src="https://avatars.githubusercontent.com/u/125119198?v=4" /> UniSat Wallet extractor
+# <img width="28" height="28" alt="unisat_wallet_logo" src="https://avatars.githubusercontent.com/u/125119198?v=4" /> UniSat extractor
 
 Extracts a hash from the UniSat Wallet browser extension. Cracked with our custom hashcat module:
 
