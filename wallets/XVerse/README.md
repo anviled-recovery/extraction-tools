@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="xverse_wallet_logo" src="https://avatars.githubusercontent.com/u/67759422?v=4" /> Xverse Wallet extractor
+# <img width="28" height="28" alt="xverse1691669184466(1)" src="https://github.com/user-attachments/assets/35e148a9-4f2c-4db3-b614-aeededfe779a" /> Xverse Wallet extractor
 
 Extracts a hash from the Xverse browser extension (Bitcoin / Stacks). Cracked with our custom hashcat module:
 
