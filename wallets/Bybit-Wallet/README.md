@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="bybit_wallet_logo" src="https://avatars.githubusercontent.com/u/157665993?v=4" /> Bybit Wallet extractor
+# <img width="28" height="28" alt="bybit1689607811915(1)" src="https://github.com/user-attachments/assets/043751c1-0014-4c41-b167-aed6b803dc57" /> Bybit Wallet extractor
 
 Extracts a hash from the Bybit Wallet browser extension. Cracked with our custom hashcat module:
 
