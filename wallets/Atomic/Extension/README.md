@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="atomic_wallet_logo" src="https://avatars.githubusercontent.com/u/36169580?v=4" /> Atomic Wallet Extension extractor
+# <img width="28" height="28" alt="atomic_wallet_logo" src="https://avatars.githubusercontent.com/u/36169580?v=4" /> AtomicWeb3 extractor
 
 Extracts a hash from the Atomic Wallet **browser extension**. (For the desktop app see the [Atomic Desktop](../Desktop-app/) extractor — a different vault format.) Cracked with our custom hashcat module:
 
