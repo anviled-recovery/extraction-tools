@@ -133,7 +133,7 @@ def parse_salt_record(value):
 
 def parse_blob_record(value):
     """An encryptedKey/encryptionVault record (hex of iv||ct||tag) ->
-    {iv_hex, ct32}, or None."""
+    {iv_hex, ct} (the full ciphertext, without the trailing tag), or None."""
     obj = _json_layers(value)
     if not isinstance(obj, str):
         return None
@@ -143,10 +143,10 @@ def parse_blob_record(value):
         return None
     iv_hex = obj[:32].lower()
     try:
-        ct32 = bytes.fromhex(obj[32:96])
+        ct = bytes.fromhex(obj[32:-32])  # strip the 16-byte GCM tag
     except ValueError:
         return None
-    return {"iv_hex": iv_hex, "ct32": ct32}
+    return {"iv_hex": iv_hex, "ct": ct}
 
 
 def copy_to_temp(src_dir, dst):
@@ -214,7 +214,17 @@ def scan_dir(db_dir):
                                             RECORD_BLOBS[era].decode()))
         for s in salts[era]:
             for b in blobs[era]:
-                h = format_hash(era, s, b["iv_hex"], b["ct32"])
+                ct = b["ct"]
+                if era == "b" and len(ct) == 32:
+                    # 12-word SeedVault: the encrypted entropy hex is 32
+                    # chars, so a 32-byte sample IS the whole seed. Not
+                    # emitted - see the hashcat-modules repository.
+                    if "12-word SeedVault" not in "; ".join(warns):
+                        warns.append("encryptedKey of a 12-word SeedVault "
+                                     "not emitted (the line would carry "
+                                     "the entire encrypted seed)")
+                    continue
+                h = format_hash(era, s, b["iv_hex"], ct[:32])
                 if h in seen:
                     continue
                 seen.add(h)
@@ -948,6 +958,10 @@ ST_BLOB_B = (ST_IV_HEX
              + "de73f25646de31fc1e68def7d551f837")
 ST_LINE_B = ("$xverse$b$" + ST_SALT_STR + "$" + ST_IV_HEX
              + "$0f3cc94004353883527f1b2d71f719b0257b674f194ea8cccc796b8d967a0d2c")
+ST_BLOB_B24 = (ST_IV_HEX
+               + "0f3cc94004353883527f1b2d71f719b0257b674f194ea8cccc796b8d967a0d2c"
+                 "2c56b07e0d051c1f5ce87e384726457ab27785381b5449d7db019e2fad1d04"
+                 "0f206c4f68724954c4af479b79646be187")
 ST_PT_B = b"00000000000000000000000000000000"
 
 # era C: MasterVault encryptionVault JSON
@@ -983,7 +997,7 @@ def self_test():
 
     b = parse_blob_record(b"\x01" + json.dumps(ST_BLOB_B).encode())
     assert b is not None and b["iv_hex"] == ST_IV_HEX
-    assert b["ct32"].hex() == ("0f3cc94004353883527f1b2d71f719b0257b674f19"
+    assert b["ct"].hex() == ("0f3cc94004353883527f1b2d71f719b0257b674f19"
                                "4ea8cccc796b8d967a0d2c")
     assert parse_blob_record(b"\x01" + json.dumps(ST_BLOB_B[:100]).encode()) is None
     assert parse_blob_record(b"\x01" + json.dumps(ST_BLOB_B + "0").encode()) is None
@@ -1002,9 +1016,9 @@ def self_test():
                      bytes.fromhex(ST_BLOB_B)[16:]) is None
 
     # --- 3. hash lines from the fixture blobs match the GPU-cracked lines
-    assert format_hash("b", ST_SALT_STR, ST_IV_HEX, b["ct32"]) == ST_LINE_B
+    assert format_hash("b", ST_SALT_STR, ST_IV_HEX, b["ct"][:32]) == ST_LINE_B
     bc = parse_blob_record(json.dumps(ST_BLOB_C))
-    assert format_hash("c", ST_SALT_STR, ST_IV_HEX, bc["ct32"]) == ST_LINE_C
+    assert format_hash("c", ST_SALT_STR, ST_IV_HEX, bc["ct"][:32]) == ST_LINE_C
 
     # --- grammar: $xverse$<b|c>$salt64$iv32$ct64
     for line, era in ((ST_LINE_B, "b"), (ST_LINE_C, "c")):
@@ -1020,7 +1034,7 @@ def self_test():
     with tempfile.TemporaryDirectory() as td:
         _write_log(os.path.join(td, "000003.log"), [
             (_key(b"passwordSalt"), b"\x01" + json.dumps(ST_SALT_STR).encode()),
-            (_key(b"encryptedKey"), b"\x01" + json.dumps(ST_BLOB_B).encode()),
+            (_key(b"encryptedKey"), b"\x01" + json.dumps(ST_BLOB_B24).encode()),
             (_key(b"vault::passwordSalt"),
              b"\x01" + json.dumps(ST_SALT_STR).encode()),
             (_key(b"vault::encryptionVault"),
@@ -1047,12 +1061,25 @@ def self_test():
         os.makedirs(les)
         _write_log(os.path.join(les, "000003.log"), [
             (_key(b"passwordSalt"), b"\x01" + json.dumps(ST_SALT_STR).encode()),
-            (_key(b"encryptedKey"), b"\x01" + json.dumps(ST_BLOB_B).encode()),
+            (_key(b"encryptedKey"), b"\x01" + json.dumps(ST_BLOB_B24).encode()),
             (_key(b"other"), b'\x01{"foo": 1}'),
         ])
         res = scan_dir(les)
     assert [e["hash"] for e in res["hashes"]] == [ST_LINE_B], res
     assert all(e["mode"] == MODE for e in res["hashes"])
+
+    # a 12-word SeedVault is NOT emitted: the 32-byte entropy hex is the
+    # whole seed, so a sample line would be direct storage
+    with tempfile.TemporaryDirectory() as td:
+        les = os.path.join(td, "Default", LES_NAME, XVERSE_EXTENSION_ID)
+        os.makedirs(les)
+        _write_log(os.path.join(les, "000003.log"), [
+            (_key(b"passwordSalt"), b"\x01" + json.dumps(ST_SALT_STR).encode()),
+            (_key(b"encryptedKey"), b"\x01" + json.dumps(ST_BLOB_B).encode()),
+        ])
+        res = scan_dir(les)
+    assert res["hashes"] == [], res
+    assert "12-word SeedVault" in res["note"], res
 
     # no Xverse records at all -> no hash, note
     with tempfile.TemporaryDirectory() as td:

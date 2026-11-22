@@ -8,6 +8,8 @@ Extracts a hash from the Xverse browser extension (Bitcoin / Stacks). Cracked wi
 | `90036` | `$xverse$c$<salt>$<iv>$<first 32 ct bytes>` | Same, era C (MasterVault, current): the sample decrypts to the vault JSON prefix |
 
 > Legacy era A (v0.6 - v0.21, 2021-2022) is **not** emitted: its only verifier needs the complete ciphertext of the seed entropy, so any hash from it would expose the whole mnemonic after a crack. For local cracking of those wallets see the [hashcat-modules](https://github.com/anviled-recovery/hashcat-modules) repository.
+>
+> A **12-word SeedVault (era B) is not emitted either**: its encrypted entropy hex is exactly 32 characters, so a 32-byte sample would be the entire seed. 24-word SeedVaults (sample = half the entropy) and all era-C vaults are emitted normally.
 
 > **Cracking requires hashcat v8.0.0 or newer** (argon2 support). This is the only extractor in the collection with that requirement.
 
@@ -60,6 +62,7 @@ Wallets from the legacy era A (v0.6 - v0.21) were migrated to era B on their fir
 - **"no Xverse vault records found"** — the profile has no vault (Xverse was never set up there, or the wallet was reset).
 - **"passwordSalt record found but no encryptedKey"** (or vice versa) — the storage is incomplete; if the wallet works in the browser, close the browser fully and run again so the latest records are flushed to disk.
 - **Wallet from 2021-2022 (extension v0.6 - v0.21) with no passwordSalt/encryptedKey records** — that is a legacy era-A wallet; this extractor does not emit it by design. Use the local module in [hashcat-modules](https://github.com/anviled-recovery/hashcat-modules).
+- **"encryptedKey of a 12-word SeedVault not emitted"** — the wallet holds a 12-word mnemonic: a sample line would contain the whole encrypted seed, so it is skipped by design. Local cracking path is in [hashcat-modules](https://github.com/anviled-recovery/hashcat-modules).
 
 ## Support flags
 
