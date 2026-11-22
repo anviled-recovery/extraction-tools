@@ -2,11 +2,11 @@
 
 ## How to submit
 
-Send the completed template to **recovery@anviled.io** (alternative channels: Matrix, XMPP — see [anviled.io](https://anviled.io/#contacts)).
+Send the completed template to **recovery@anviled.io** (alternative channels: Matrix, XMPP — see [contacts](https://anviled.io/#contacts)).
 
-OpenPGP encryption is strongly recommended. Our public key and a step-by-step setup guide are available on [anviled.io](https://anviled.io/#contacts).
+OpenPGP encryption is strongly recommended. Our public key and a step-by-step setup guide are available [here](https://anviled.io/#contacts).
 
-> **Never send** your seed phrase, private keys, keystore files, or the full wallet file. The extracted hash is the only data we need — it cannot be used to move your funds.
+> **Never send** your seed phrase, private keys, .ldb files, or the full wallet file. The extracted hash is the only data we need — it cannot be used to move your funds.
 
 ## Submission template
 
@@ -29,4 +29,4 @@ Copy everything below this line and fill in the fields:
 
 ---
 
-We reply to every inquiry within 12 hours. See [anviled.io](https://anviled.io/#pricing) for service terms and fees.
+We reply to every inquiry within 12 hours. See [pricing](https://anviled.io/#pricing) for service terms and fees.
