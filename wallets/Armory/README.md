@@ -62,7 +62,3 @@ Usually not needed — for guided support sessions only:
 | `--all` | Extract from every detected wallet without prompting |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
-
-## Security
-
-Never send the wallet file itself — only the hash line. The hash carries one address's verification material; after a successful crack only that single private key is exposed, never the whole wallet.
