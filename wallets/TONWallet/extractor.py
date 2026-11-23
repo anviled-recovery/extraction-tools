@@ -739,7 +739,18 @@ def arrow_select(title, options, default=0):
                 [2 + len(text) + (1 + len(hint) if hint else 0)
                  for text, hint in options])
     use_box = inner <= shutil.get_terminal_size().columns - 2
-    rows = len(options) + 3 if use_box else len(options) + 1
+
+    def display_rows():
+        """Rows the unboxed menu really occupies, counting wraps on a
+        narrow terminal (the boxed path never wraps by construction)."""
+        if use_box:
+            return len(options) + 3
+        width = shutil.get_terminal_size().columns
+        r = max(1, -(-(len(title) + 1 + len(hint_text)) // width))
+        for i, (text, hint) in enumerate(options):
+            line = "  " + text + ((" " + hint) if hint and i != sel else "")
+            r += max(1, -(-len(line) // width))
+        return r
 
     def row(content):
         pad = inner - _visible_len(content)
@@ -765,7 +776,7 @@ def arrow_select(title, options, default=0):
         if key == "enter":
             # erase the whole menu (box or plain lines); the cursor sits one
             # row below the last rendered line
-            sys.stdout.write("\x1b[%dA" % rows + "\x1b[J")
+            sys.stdout.write("\x1b[%dA" % display_rows() + "\x1b[J")
             return sel
         if key == "up" and sel > 0:
             sel -= 1
@@ -773,7 +784,7 @@ def arrow_select(title, options, default=0):
             sel += 1
         else:
             continue
-        sys.stdout.write("\x1b[%dA" % rows)
+        sys.stdout.write("\x1b[%dA" % display_rows())
         render()
         sys.stdout.flush()
 
