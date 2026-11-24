@@ -1,31 +1,39 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Talisman extractor — emits $talisman$ hashes (modes 90052/90053).
+"""Talisman extractor — emits $talisman$/$talcheck$ hashes
+(modes 90052/90053/90054/90055).
 
-Talisman (Polkadot/EVM browser extension) stores its T2 keyring in
-chrome.storage.local ("Local Extension Settings/<id>" LevelDB). The
-recovery target is the "keyring" record's passwordCheck blob:
+Talisman (Polkadot/EVM browser extension) keeps its vault in
+chrome.storage.local ("Local Extension Settings/<id>" LevelDB). Two
+seedless recovery targets:
 
-  blob = salt(16) || iv(12) || AES-256-GCM.ct || tag(16)   (base64)
+1. T2 "keyring" record's passwordCheck blob (plaintext is the constant
+   "PASSWORD_CHECK_PHRASE"):
 
-whose plaintext is the constant "PASSWORD_CHECK_PHRASE" — no seed
-material anywhere. The vault key is PBKDF2-HMAC-SHA256(100000) over
-utf8(base58(blake3(transformed))), where the transform depends on the
-"password" record (PasswordStoreData {salt, isTrimmed, isHashed}):
+     blob = salt(16) || iv(12) || AES-256-GCM.ct || tag(16)   (base64)
+     key  = PBKDF2-HMAC-SHA256(100000, utf8(base58(blake3(transformed))))
 
-  era 1 (isHashed=false):            pw            -> mode 90053
-  era 2 (isHashed=true, trimmed):    bcrypt13(trim(pw))   -> mode 90052
-  era 3 (isHashed=true, untrimmed):  bcrypt13(pw)  -> mode 90052
+2. T1 "password" record's check blob (passworder encrypt of
+   {secret: uuid}, plaintext '{"secret":"<uuid>"}'):
 
-For eras 2/3 the bcrypt salt (22 chars) comes from password.salt
-("$2b$13$" + 22).
+     key  = PBKDF2-HMAC-SHA256(10k/900k, transformed)
 
-  $talisman$1$<salt hex>$<iv hex>$<first 16 ct bytes hex>
-  $talisman$<2|3>$<bcrypt salt>$<salt hex>$<iv hex>$<first 16 ct bytes hex>
+The transform is read from the "password" record (PasswordStoreData
+{salt, isTrimmed, isHashed}):
 
-Wallets still on the legacy (T1) store have no "keyring" record; their
-password verifier is a passworder blob in password.check — not yet
-covered by a module, so it is reported as a note only.
+  era 1:  pw                    (unhashed, trimmed)
+  era 2:  bcrypt13(trim(pw))    "$2b$" (bcryptjs 3.x, 2026-06-17 ->)
+  era 3:  bcrypt13(pw)          "$2b$"
+  era 4:  bcrypt13(trim(pw))    "$2a$" (bcryptjs 2.4.3, 2022-09 -> 2026-06-17)
+  era 5:  bcrypt13(pw)          "$2a$"
+
+  $talisman$1$<salt hex>$<iv hex>$<ct16 hex>                          (90053)
+  $talisman$<2-5>$<bcrypt salt>$<salt hex>$<iv hex>$<ct16 hex>        (90052)
+  $talcheck$<rounds>$<salt b64>$<iv b64>$<ct16 b64>                   (90054)
+  $talcheckb$<2-5>$<rounds>$<bcrypt salt>$<salt b64>$<iv b64>$<ct16>  (90055)
+
+Migrated wallets carry both generations (legacy data is never deleted),
+so both lines are emitted when present.
 """
 
 import argparse
@@ -42,6 +50,8 @@ import threading
 
 MODE_TALISMAN_BCRYPT = 90052
 MODE_TALISMAN_PLAIN = 90053
+MODE_TALCHECK = 90054
+MODE_TALCHECKB = 90055
 OUTPUT_NAME = "talisman-hash.txt"
 
 TALISMAN_EXTENSION_ID = "fijngjgcjhjmmpcmkeiomlglpeiijkld"
@@ -71,7 +81,20 @@ BROWSER_LABELS = {
     "chromium": "Chromium",
 }
 
-BCRYPT_SALT_RE = re.compile(r"^\$2[abxy]\$\d{2}\$([./A-Za-z0-9]{22})")
+BCRYPT_SALT_RE = re.compile(r"^\$2([ab])\$(\d{2})\$([./A-Za-z0-9]{22})")
+
+# transform era from (isHashed, isTrimmed, bcrypt prefix):
+#   1 = unhashed (trimmed)
+#   2 = $2b$ trim, 3 = $2b$ no-trim   (bcryptjs 3.x, 2026-06-17 ->)
+#   4 = $2a$ trim, 5 = $2a$ no-trim   (bcryptjs 2.4.3, 2022-09 -> 2026-06-17)
+
+
+def _era_of(is_hashed, is_trimmed, prefix):
+    if not is_hashed:
+        return 1
+    if prefix == "b":
+        return 2 if is_trimmed else 3
+    return 4 if is_trimmed else 5
 
 
 # ------------------------------------------------------------------ hashing
@@ -115,26 +138,27 @@ def _json_layers(value):
 
 def parse_password_record(value):
     """'password' record PasswordStoreData {salt, isTrimmed, isHashed,
-    secret?, check?} -> (era, bcrypt_salt22 or None, has_check_blob)."""
+    secret?, check?} -> (era, bcrypt_salt22 or None, check payload or None).
+    era: 1 unhashed / 2-3 $2b$ / 4-5 $2a$ (see _era_of)."""
     obj = _json_layers(value)
     if not isinstance(obj, dict):
         return None
     is_hashed = obj.get("isHashed") is True
     is_trimmed = obj.get("isTrimmed") is True
     bcrypt_salt22 = None
+    prefix = None
     if is_hashed:
         salt = obj.get("salt")
         if not isinstance(salt, str):
             return None
         m = BCRYPT_SALT_RE.match(salt)
-        if not m:
+        if not m or m.group(2) != "13":
             return None
-        bcrypt_salt22 = m.group(1)
-        era = 2 if is_trimmed else 3
-    else:
-        era = 1
-    has_check = isinstance(obj.get("check"), str)
-    return (era, bcrypt_salt22, has_check)
+        prefix = m.group(1)
+        bcrypt_salt22 = m.group(3)
+    era = _era_of(is_hashed, is_trimmed, prefix)
+    check = obj.get("check") if isinstance(obj.get("check"), str) else None
+    return (era, bcrypt_salt22, check)
 
 
 def parse_keyring_record(value, password_info, notes):
@@ -176,6 +200,40 @@ def parse_keyring_record(value, password_info, notes):
     return (MODE_TALISMAN_BCRYPT,
             format_hash_bcrypt(era, bcrypt_salt22, salt, iv, ct16),
             "T2 passwordCheck, era %d" % era)
+
+
+def parse_check_blob(check, password_info, notes):
+    """T1 auth verifier: check = passworder.encrypt(transformedPw,
+    {secret: uuid}) payload JSON {data, iv, salt, keyMetadata?}.
+    -> (mode, hash_line, label) or None."""
+    payload = _json_layers(check)
+    if not isinstance(payload, dict):
+        return None
+    data, iv, salt = payload.get("data"), payload.get("iv"), payload.get("salt")
+    if not all(isinstance(x, str) for x in (data, iv, salt)):
+        notes.append("password.check: missing data/iv/salt fields")
+        return None
+    rounds = 900000 if isinstance(payload.get("keyMetadata"), dict) else 10000
+    try:
+        ct_full = base64.b64decode(data)
+        base64.b64decode(iv)
+        base64.b64decode(salt)
+    except (ValueError, TypeError):
+        notes.append("password.check: bad base64 in data/iv/salt")
+        return None
+    if len(ct_full) < 16:
+        notes.append("password.check: data too short (%d bytes)" % len(ct_full))
+        return None
+    ct16 = base64.b64encode(ct_full[:16]).decode()
+    era, bcrypt_salt22, _ = password_info
+    if era == 1:
+        return (MODE_TALCHECK,
+                "$talcheck$%d$%s$%s$%s" % (rounds, salt, iv, ct16),
+                "T1 auth check, era 1")
+    return (MODE_TALCHECKB,
+            "$talcheckb$%d$%d$%s$%s$%s$%s" % (
+                era, rounds, bcrypt_salt22, salt, iv, ct16),
+            "T1 auth check, era %d" % era)
 
 
 def copy_to_temp(src_dir, dst):
@@ -228,10 +286,13 @@ def scan_dir(db_dir):
             one = parse_keyring_record(keyring_value, password_info, notes)
             if one:
                 found.append(one)
-        elif password_info is not None and password_info[2]:
-            notes.append("legacy (T1) vault: password.check passworder "
-                         "verifier found, but no module covers it yet - "
-                         "contact us")
+
+        # T1 auth verifier (migrated wallets keep it next to the T2
+        # keyring; both are valid targets, emit both)
+        if password_info is not None and password_info[2]:
+            one = parse_check_blob(password_info[2], password_info, notes)
+            if one:
+                found.append(one)
 
     entries = []
     seen = set()
@@ -807,6 +868,21 @@ ST_E1_CT16_HEX = "2bb98c9465ccb8c1fc24d64943e8e451"
 ST_E1_LINE = ("$talisman$1$5262bc0eb412ac93906f790538d09b0e$"
               "105c05383b9337e6508748d1$2bb98c9465ccb8c1fc24d64943e8e451")
 
+# T1 auth check vectors (GPU-cracked, modes 90054/90055)
+ST_C1_SALT = "seMFQC6g9sVQ3IZ6sRo9OqYhVRf9Xzb6J9wiyL2WZJc="
+ST_C1_IV = "0+WAfcc/P5Ekso4mmOrkOg=="
+ST_C1_CT16 = "zOYhIInjEBTkG5silEsn8w=="
+ST_C1_LINE = ("$talcheck$900000$seMFQC6g9sVQ3IZ6sRo9OqYhVRf9Xzb6J9wiyL2WZJc="
+              "$0+WAfcc/P5Ekso4mmOrkOg==$zOYhIInjEBTkG5silEsn8w==")
+
+ST_C4_BSALT = "iKBI7s6kF.XFLt3NwiFe5."
+ST_C4_SALT = "UQX16PrkoP6ONLT9oHlm6emzng/SsO15HoMad43x6Xg="
+ST_C4_IV = "zlWp6/NcE7rX2rBRmBM5hw=="
+ST_C4_CT16 = "1GpdcSeTwLO2ZSL6WjJQ5Q=="
+ST_C4_LINE = ("$talcheckb$4$900000$iKBI7s6kF.XFLt3NwiFe5.$"
+              "UQX16PrkoP6ONLT9oHlm6emzng/SsO15HoMad43x6Xg=$"
+              "zlWp6/NcE7rX2rBRmBM5hw==$1GpdcSeTwLO2ZSL6WjJQ5Q==")
+
 
 def _varint_bytes(value):
     out = bytearray()
@@ -842,59 +918,96 @@ def _passwordcheck_b64(salt_hex, iv_hex, ct16_hex):
     return base64.b64encode(blob).decode()
 
 
+def _check_payload(salt_b64, iv_b64, ct16_b64, with_metadata=True):
+    payload = {
+        "data": base64.b64encode(
+            base64.b64decode(ct16_b64) + bytes(40)).decode(),
+        "iv": iv_b64,
+        "salt": salt_b64,
+    }
+    if with_metadata:
+        payload["keyMetadata"] = {"algorithm": "PBKDF2",
+                                  "params": {"iterations": 900000}}
+    return json.dumps(payload)
+
+
 def self_test():
     # --- 1. password record parsing (all eras + junk)
     pw2 = {"salt": "$2b$13$" + ST_E2_BCRYPT_SALT, "isTrimmed": True,
            "isHashed": True}
-    assert parse_password_record(json.dumps(pw2)) == (2, ST_E2_BCRYPT_SALT, False)
+    assert parse_password_record(json.dumps(pw2)) == (2, ST_E2_BCRYPT_SALT, None)
     pw3 = {"salt": "$2b$13$" + ST_E2_BCRYPT_SALT, "isTrimmed": False,
            "isHashed": True}
-    assert parse_password_record(json.dumps(pw3)) == (3, ST_E2_BCRYPT_SALT, False)
+    assert parse_password_record(json.dumps(pw3)) == (3, ST_E2_BCRYPT_SALT, None)
+    pw4 = {"salt": "$2a$13$" + ST_C4_BSALT, "isTrimmed": True,
+           "isHashed": True}
+    assert parse_password_record(json.dumps(pw4)) == (4, ST_C4_BSALT, None)
+    pw5 = {"salt": "$2a$13$" + ST_C4_BSALT, "isTrimmed": False,
+           "isHashed": True}
+    assert parse_password_record(json.dumps(pw5)) == (5, ST_C4_BSALT, None)
     pw1 = {"salt": "", "isTrimmed": True, "isHashed": False}
-    assert parse_password_record(json.dumps(pw1)) == (1, None, False)
-    pw1c = {"salt": "", "isTrimmed": True, "isHashed": False,
-            "check": "{\"data\":\"x\"}"}
-    assert parse_password_record(json.dumps(pw1c)) == (1, None, True)
+    assert parse_password_record(json.dumps(pw1)) == (1, None, None)
+    chk = _check_payload(ST_C1_SALT, ST_C1_IV, ST_C1_CT16)
+    pw1c = {"salt": "", "isTrimmed": True, "isHashed": False, "check": chk}
+    assert parse_password_record(json.dumps(pw1c)) == (1, None, chk)
     assert parse_password_record(json.dumps(42)) is None
     assert parse_password_record(json.dumps({"isHashed": True})) is None
+    # wrong bcrypt cost -> rejected
+    pwc = {"salt": "$2a$12$" + ST_C4_BSALT, "isTrimmed": True,
+           "isHashed": True}
+    assert parse_password_record(json.dumps(pwc)) is None
 
     # --- 2. keyring record -> era 2 line
     kr2 = {"passwordCheck": _passwordcheck_b64(ST_E2_SALT_HEX, ST_E2_IV_HEX,
                                                ST_E2_CT16_HEX)}
     mode, h, _ = parse_keyring_record(json.dumps(kr2),
-                                      (2, ST_E2_BCRYPT_SALT, False), [])
+                                      (2, ST_E2_BCRYPT_SALT, None), [])
     assert mode == MODE_TALISMAN_BCRYPT and h == ST_E2_LINE, h
 
     # --- 3. keyring record -> era 1 line
     kr1 = {"passwordCheck": _passwordcheck_b64(ST_E1_SALT_HEX, ST_E1_IV_HEX,
                                                ST_E1_CT16_HEX)}
-    mode, h, _ = parse_keyring_record(json.dumps(kr1), (1, None, False), [])
+    mode, h, _ = parse_keyring_record(json.dumps(kr1), (1, None, None), [])
     assert mode == MODE_TALISMAN_PLAIN and h == ST_E1_LINE, h
 
     # --- 4. null passwordCheck / missing password record
     notes = []
     assert parse_keyring_record(json.dumps({"passwordCheck": None}),
-                                (1, None, False), notes) is None
+                                (1, None, None), notes) is None
     assert notes
     notes = []
     assert parse_keyring_record(json.dumps(kr1), None, notes) is None
     assert notes
 
-    # --- 5. end-to-end through a synthetic LevelDB .log
+    # --- 5. T1 check blob -> $talcheck$ (era 1) and $talcheckb$ (era 4)
+    mode, h, _ = parse_check_blob(chk, (1, None, chk), [])
+    assert mode == MODE_TALCHECK and h == ST_C1_LINE, h
+    chk4 = _check_payload(ST_C4_SALT, ST_C4_IV, ST_C4_CT16)
+    mode, h, _ = parse_check_blob(chk4, (4, ST_C4_BSALT, chk4), [])
+    assert mode == MODE_TALCHECKB and h == ST_C4_LINE, h
+    # legacy payload without keyMetadata -> 10000 rounds
+    chk_legacy = _check_payload(ST_C1_SALT, ST_C1_IV, ST_C1_CT16,
+                                with_metadata=False)
+    mode, h, _ = parse_check_blob(chk_legacy, (1, None, chk_legacy), [])
+    assert h.startswith("$talcheck$10000$"), h
+
+    # --- 6. end-to-end through a synthetic LevelDB .log (T2 + T1 together)
+    pw4c = dict(pw4)
+    pw4c["check"] = chk4
     with tempfile.TemporaryDirectory() as td:
         db = os.path.join(td, "db")
         os.mkdir(db)
         _write_log(os.path.join(db, "000003.log"), [
-            (b"password", b"\x01" + json.dumps(pw2).encode()),
+            (b"password", b"\x01" + json.dumps(pw4c).encode()),
             (b"keyring", b"\x01" + json.dumps(kr2).encode()),
             (b"settings_general", b"\x01" + json.dumps({"a": 1}).encode()),
         ])
         res = scan_dir(db)
-    assert len(res["hashes"]) == 1, res
-    assert res["hashes"][0]["hash"] == ST_E2_LINE, res
-    assert res["hashes"][0]["mode"] == MODE_TALISMAN_BCRYPT, res
+    hashes = {e["hash"] for e in res["hashes"]}
+    assert ST_C4_LINE in hashes, res
+    assert len(hashes) == 2, res  # era-4 T2 line + era-4 T1 line
 
-    # --- 6. legacy vault (no keyring, check blob) -> note only
+    # --- 7. legacy vault (no keyring, check blob only) -> T1 line
     with tempfile.TemporaryDirectory() as td:
         db = os.path.join(td, "db")
         os.mkdir(db)
@@ -902,9 +1015,9 @@ def self_test():
             (b"password", b"\x01" + json.dumps(pw1c).encode()),
         ])
         res = scan_dir(db)
-    assert res["hashes"] == [] and "legacy (T1)" in res["note"], res
+    assert [e["hash"] for e in res["hashes"]] == [ST_C1_LINE], res
 
-    # --- 7. empty directory -> note, no crash
+    # --- 8. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
         res = scan_dir(td)
     assert res["hashes"] == [] and res["note"]

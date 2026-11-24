@@ -5,23 +5,28 @@ Extracts crackable hashes from the **Talisman** browser extension
 
 ## What it extracts
 
-The T2 keyring's `passwordCheck` blob from chrome.storage.local
-(`Local Extension Settings/fijngjgcjhjmmpcmkeiomlglpeiijkld` LevelDB).
-The blob encrypts the constant `PASSWORD_CHECK_PHRASE` — no seed or
-key material is ever present in the output line.
+Two seedless targets from chrome.storage.local
+(`Local Extension Settings/fijngjgcjhjmmpcmkeiomlglpeiijkld` LevelDB),
+both free of any seed or key material:
 
-| Era | Transform | Mode | Line |
-|-----|-----------|------|------|
-| 1 | password as-is | 90053 | `$talisman$1$<salt>$<iv>$<ct16>` |
-| 2 | bcrypt13(trim(pw)) | 90052 | `$talisman$2$<bcrypt salt>$<salt>$<iv>$<ct16>` |
-| 3 | bcrypt13(pw), no trim | 90052 | `$talisman$3$<bcrypt salt>$<salt>$<iv>$<ct16>` |
+1. **T2 `keyring.passwordCheck`** — encrypts the constant
+   `PASSWORD_CHECK_PHRASE`.
+2. **T1 `password.check`** — a passworder blob encrypting
+   `{"secret":"<uuid>"}` (the wallet's auth verifier).
 
-The era and the bcrypt salt are read from the `password` record
-(`isHashed` / `isTrimmed` / `salt`).
+Migrated wallets keep both generations, so both lines are emitted.
 
-Legacy (T1) vaults have no `keyring` record; their `password.check`
-passworder verifier is detected but reported as a note only (no module
-covers it yet).
+| Target | Era | Transform | Mode | Line |
+|--------|-----|-----------|------|------|
+| T2 | 1 | password (trimmed) | 90053 | `$talisman$1$<salt>$<iv>$<ct16>` |
+| T2 | 2/3 | bcrypt13 `$2b$` (±trim) | 90052 | `$talisman$<2\|3>$<bcrypt salt>$<salt>$<iv>$<ct16>` |
+| T2 | 4/5 | bcrypt13 `$2a$` (±trim) | 90052 | `$talisman$<4\|5>$<bcrypt salt>$<salt>$<iv>$<ct16>` |
+| T1 | 1 | password (trimmed) | 90054 | `$talcheck$<rounds>$<salt>$<iv>$<ct16>` |
+| T1 | 2-5 | bcrypt13 (±trim, ±prefix) | 90055 | `$talcheckb$<era>$<rounds>$<bcrypt salt>$<salt>$<iv>$<ct16>` |
+
+The era is derived from the `password` record (`isHashed` / `isTrimmed`
+and the `$2a$`/`$2b$` prefix of `salt`; bcryptjs 2.4.3 = `$2a$` was the
+wallet's dependency 2022-09 → 2026-06-17, so `$2a$` dominates the wild).
 
 ## Usage
 
@@ -41,3 +46,5 @@ Custom hashcat modes (anviled recovery server):
 
 - 90053 — blake3 → base58 → PBKDF2-HMAC-SHA256(100k) → AES-256-GCM prefix
 - 90052 — bcrypt(cost 13) → blake3 → base58 → PBKDF2(100k) → AES-256-GCM
+- 90054 — PBKDF2-HMAC-SHA256(10k/900k) → AES-256-GCM prefix
+- 90055 — bcrypt(cost 13) → PBKDF2-HMAC-SHA256(10k/900k) → AES-256-GCM
