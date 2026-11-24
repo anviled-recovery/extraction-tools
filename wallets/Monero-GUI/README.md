@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="monero_logo" src="https://avatars.githubusercontent.com/u/7450663?v=4" /> Monero extractor
+# <img width="28" height="28" alt="monero_logo" src="https://avatars.githubusercontent.com/u/7450663?v=4" /> Monero GUI extractor
 
 Extracts a hash from a local Monero GUI or CLI wallet (`<name>.keys`). Cracked with our custom hashcat module:
 
