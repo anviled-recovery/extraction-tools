@@ -1,0 +1,1050 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Talisman extractor — emits $talisman$ hashes (modes 90052/90053).
+
+Talisman (Polkadot/EVM browser extension) stores its T2 keyring in
+chrome.storage.local ("Local Extension Settings/<id>" LevelDB). The
+recovery target is the "keyring" record's passwordCheck blob:
+
+  blob = salt(16) || iv(12) || AES-256-GCM.ct || tag(16)   (base64)
+
+whose plaintext is the constant "PASSWORD_CHECK_PHRASE" — no seed
+material anywhere. The vault key is PBKDF2-HMAC-SHA256(100000) over
+utf8(base58(blake3(transformed))), where the transform depends on the
+"password" record (PasswordStoreData {salt, isTrimmed, isHashed}):
+
+  era 1 (isHashed=false):            pw            -> mode 90053
+  era 2 (isHashed=true, trimmed):    bcrypt13(trim(pw))   -> mode 90052
+  era 3 (isHashed=true, untrimmed):  bcrypt13(pw)  -> mode 90052
+
+For eras 2/3 the bcrypt salt (22 chars) comes from password.salt
+("$2b$13$" + 22).
+
+  $talisman$1$<salt hex>$<iv hex>$<first 16 ct bytes hex>
+  $talisman$<2|3>$<bcrypt salt>$<salt hex>$<iv hex>$<first 16 ct bytes hex>
+
+Wallets still on the legacy (T1) store have no "keyring" record; their
+password verifier is a passworder blob in password.check — not yet
+covered by a module, so it is reported as a note only.
+"""
+
+import argparse
+import base64
+import json
+import os
+import platform
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+
+MODE_TALISMAN_BCRYPT = 90052
+MODE_TALISMAN_PLAIN = 90053
+OUTPUT_NAME = "talisman-hash.txt"
+
+TALISMAN_EXTENSION_ID = "fijngjgcjhjmmpcmkeiomlglpeiijkld"
+TALISMAN_EXTENSION_IDS = {
+    TALISMAN_EXTENSION_ID: "Chrome/Brave/Edge",
+}
+LES_NAME = "Local Extension Settings"
+MAX_DEPTH = 6
+SKIP_DIRS = {
+    "cache", "caches", "cache2", "cachestorage", "code cache", "gpucache",
+    "shadercache", "dawngraphitecache", "dawnwebglcache", "service worker",
+    "temp", "tmp", "crashpad",
+}
+
+BROWSER_LABELS = {
+    "chrome sxs": "Chrome Canary",
+    "chrome": "Google Chrome",
+    "microsoft edge": "Microsoft Edge",
+    "edge": "Microsoft Edge",
+    "brave-browser": "Brave",
+    "vivaldi": "Vivaldi",
+    "opera stable": "Opera",
+    "opera": "Opera",
+    "com.operasoftware.opera": "Opera",
+    "yandexbrowser": "Yandex Browser",
+    "whale": "Naver Whale",
+    "chromium": "Chromium",
+}
+
+BCRYPT_SALT_RE = re.compile(r"^\$2[abxy]\$\d{2}\$([./A-Za-z0-9]{22})")
+
+
+# ------------------------------------------------------------------ hashing
+
+def format_hash_plain(salt, iv, ct16):
+    """era 1: $talisman$1$<salt16 hex>$<iv12 hex>$<ct16 hex> (mode 90053)."""
+    return "$talisman$1$%s$%s$%s" % (salt.hex(), iv.hex(), ct16.hex())
+
+
+def format_hash_bcrypt(era, bcrypt_salt22, salt, iv, ct16):
+    """eras 2/3: $talisman$<era>$<salt22>$<salt16 hex>$<iv12 hex>$<ct16>."""
+    return "$talisman$%d$%s$%s$%s$%s" % (
+        era, bcrypt_salt22, salt.hex(), iv.hex(), ct16.hex())
+
+
+# ---------------------------------------------------------------- extraction
+
+def _json_layers(value):
+    """Decode a chrome.storage record value: an optional 0x01 type byte,
+    then JSON — possibly a JSON string inside JSON. -> object or None."""
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value)
+        if value[:1] == b"\x01":
+            value = value[1:]
+        try:
+            text = value.decode("utf-8", "strict")
+        except UnicodeDecodeError:
+            return None
+    else:
+        text = value
+    obj = text
+    for _ in range(3):  # unwrap JSON-encoded JSON strings
+        if not isinstance(obj, str):
+            break
+        try:
+            obj = json.loads(obj)
+        except ValueError:
+            break
+    return obj
+
+
+def parse_password_record(value):
+    """'password' record PasswordStoreData {salt, isTrimmed, isHashed,
+    secret?, check?} -> (era, bcrypt_salt22 or None, has_check_blob)."""
+    obj = _json_layers(value)
+    if not isinstance(obj, dict):
+        return None
+    is_hashed = obj.get("isHashed") is True
+    is_trimmed = obj.get("isTrimmed") is True
+    bcrypt_salt22 = None
+    if is_hashed:
+        salt = obj.get("salt")
+        if not isinstance(salt, str):
+            return None
+        m = BCRYPT_SALT_RE.match(salt)
+        if not m:
+            return None
+        bcrypt_salt22 = m.group(1)
+        era = 2 if is_trimmed else 3
+    else:
+        era = 1
+    has_check = isinstance(obj.get("check"), str)
+    return (era, bcrypt_salt22, has_check)
+
+
+def parse_keyring_record(value, password_info, notes):
+    """'keyring' record {passwordCheck: b64, ...} + transform era from the
+    'password' record -> (mode, hash_line, label) or None."""
+    obj = _json_layers(value)
+    if not isinstance(obj, dict):
+        return None
+    pc = obj.get("passwordCheck")
+    if pc is None:
+        notes.append("keyring: passwordCheck is null (wallet has no "
+                     "password set)")
+        return None
+    if not isinstance(pc, str):
+        return None
+    try:
+        blob = base64.b64decode(pc, validate=True)
+    except (ValueError, TypeError):
+        notes.append("keyring: bad base64 in passwordCheck")
+        return None
+    # salt(16) || iv(12) || ct || tag(16); ct is 21 bytes for
+    # "PASSWORD_CHECK_PHRASE" but accept any >= 16
+    if len(blob) < 16 + 12 + 16 + 16:
+        notes.append("keyring: passwordCheck blob too short (%d bytes)"
+                     % len(blob))
+        return None
+    salt = blob[0:16]
+    iv = blob[16:28]
+    ct16 = blob[28:44]
+    if password_info is None:
+        notes.append("keyring found but the 'password' record is missing "
+                     "or malformed - cannot determine the transform era")
+        return None
+    era, bcrypt_salt22, _ = password_info
+    if era == 1:
+        return (MODE_TALISMAN_PLAIN,
+                format_hash_plain(salt, iv, ct16),
+                "T2 passwordCheck, era 1")
+    return (MODE_TALISMAN_BCRYPT,
+            format_hash_bcrypt(era, bcrypt_salt22, salt, iv, ct16),
+            "T2 passwordCheck, era %d" % era)
+
+
+def copy_to_temp(src_dir, dst):
+    """Copy a (possibly locked) LevelDB folder; returns the list of file
+    paths that could not be copied. The originals are only read."""
+    failures = []
+    for root, _dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        target = os.path.join(dst, rel)
+        os.makedirs(target, exist_ok=True)
+        for name in files:
+            if name == "LOCK":  # the lock file itself is never needed
+                continue
+            s = os.path.join(root, name)
+            try:
+                shutil.copy2(s, os.path.join(target, name))
+            except OSError:
+                failures.append(os.path.join(rel, name))
+    return failures
+
+
+def scan_dir(db_dir):
+    """Scan a Talisman extension LevelDB directory for keyring/password
+    records. The folder is copied to a temporary directory first so a
+    running browser's locks cannot break the read."""
+    found = []
+    notes = []
+    with tempfile.TemporaryDirectory() as tmp:
+        failures = copy_to_temp(db_dir, tmp)
+        password_info = None
+        keyring_value = None
+        saw_password_backup = None
+        for key, value in leveldb_payloads(tmp):
+            if not isinstance(key, bytes):
+                continue
+            bare = key.rstrip(b"\x00")
+            if bare.endswith(b"password"):
+                password_info = parse_password_record(value)
+            elif bare.endswith(b"passwordPjsBackup"):
+                saw_password_backup = parse_password_record(value)
+            elif bare.endswith(b"keyring"):
+                keyring_value = value
+
+        # migrated wallets keep both generations; the current 'password'
+        # record describes the transform of the current passwordCheck
+        if password_info is None and saw_password_backup is not None:
+            password_info = saw_password_backup
+
+        if keyring_value is not None:
+            one = parse_keyring_record(keyring_value, password_info, notes)
+            if one:
+                found.append(one)
+        elif password_info is not None and password_info[2]:
+            notes.append("legacy (T1) vault: password.check passworder "
+                         "verifier found, but no module covers it yet - "
+                         "contact us")
+
+    entries = []
+    seen = set()
+    for mode, h, label in found:
+        if h in seen:
+            continue
+        seen.add(h)
+        entries.append({"hash": h, "mode": mode, "where": label})
+
+    note = None
+    if not entries:
+        note = ("%s: no Talisman keyring record found (the wallet may "
+                "be empty or never set up)" % db_dir)
+    for n2 in notes:
+        note = "%s; %s" % (note, n2) if note else n2
+    if failures:
+        warn = ("%s: could not copy %s — close the browser and run again"
+                % (db_dir, ", ".join(failures)))
+        note = "%s; %s" % (note, warn) if note else warn
+    return {"hashes": entries, "note": note}
+
+
+# ---------------------------------------------------------------- discovery
+
+def path_parts(path):
+    return [p for p in re.split(r"[\\/]+", path) if p]
+
+
+def scan_roots():
+    system = platform.system()
+    home = os.path.expanduser("~")
+    if system == "Windows":
+        roots = [
+            os.environ.get("LOCALAPPDATA", os.path.join(home, "AppData", "Local")),
+            os.environ.get("APPDATA", os.path.join(home, "AppData", "Roaming")),
+        ]
+    elif system == "Darwin":
+        roots = [os.path.join(home, "Library", "Application Support")]
+    else:
+        roots = [os.path.join(home, ".config")]
+    return [r for r in roots if os.path.isdir(r)]
+
+
+def browser_label_for(les_path):
+    parts = path_parts(les_path)
+    lowered = [p.lower() for p in parts]
+    for p in lowered:
+        if p in BROWSER_LABELS:
+            return BROWSER_LABELS[p]
+    if "user data" in lowered:
+        i = lowered.index("user data")
+        if i > 0:
+            return parts[i - 1]
+    return parts[-2] if len(parts) >= 2 else les_path
+
+
+def find_stores():
+    """-> [{'path', 'where'}] Talisman extension LevelDB directories."""
+    found = []
+    seen = set()
+    for root in scan_roots():
+        stack = [(root, 0)]
+        while stack:
+            path, depth = stack.pop()
+            if depth >= MAX_DEPTH:
+                continue
+            try:
+                with os.scandir(path) as it:
+                    for entry in it:
+                        if entry.name in TALISMAN_EXTENSION_IDS \
+                                and os.path.basename(path) == LES_NAME:
+                            if entry.path not in seen:
+                                seen.add(entry.path)
+                                found.append({
+                                    "path": entry.path,
+                                    "where": "%s, %s" % (
+                                        TALISMAN_EXTENSION_IDS[entry.name],
+                                        os.path.basename(
+                                            os.path.dirname(path)))})
+                            continue
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        if entry.name.lower() not in SKIP_DIRS:
+                            stack.append((entry.path, depth + 1))
+            except OSError:
+                continue
+    return sorted(found, key=lambda s: s["path"])
+
+
+# ------------------------------------------------------------------ leveldb
+
+LOG_BLOCK_SIZE = 32768
+SSTABLE_MAGIC = 0xDB4775248B80FB57
+
+
+def _varint(data, pos):
+    result = 0
+    shift = 0
+    while pos < len(data):
+        b = data[pos]
+        pos += 1
+        result |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return result, pos
+        shift += 7
+    raise ValueError("truncated varint")
+
+
+def snappy_decompress(data):
+    """Decompress a raw (unframed) Snappy stream."""
+    _, pos = _varint(data, 0)
+    out = bytearray()
+    while pos < len(data):
+        tag = data[pos]
+        pos += 1
+        kind = tag & 0x03
+        if kind == 0:  # literal
+            n = tag >> 2
+            if n < 60:
+                length = n + 1
+            else:
+                nbytes = n - 59
+                length = int.from_bytes(data[pos:pos + nbytes], "little") + 1
+                pos += nbytes
+            out += data[pos:pos + length]
+            pos += length
+        else:
+            if kind == 1:      # copy, 1-byte offset
+                length = ((tag >> 2) & 0x07) + 4
+                offset = ((tag & 0xE0) << 3) | data[pos]
+                pos += 1
+            elif kind == 2:    # copy, 2-byte offset
+                length = (tag >> 2) + 1
+                offset = int.from_bytes(data[pos:pos + 2], "little")
+                pos += 2
+            else:              # copy, 4-byte offset
+                length = (tag >> 2) + 1
+                offset = int.from_bytes(data[pos:pos + 4], "little")
+                pos += 4
+            if offset < 1 or offset > len(out):
+                raise ValueError("snappy: invalid copy offset")
+            for _ in range(length):
+                out.append(out[-offset])
+    return bytes(out)
+
+
+def _read_block(data, offset, size):
+    block = data[offset:offset + size]
+    trailer = data[offset + size:offset + size + 5]
+    if len(block) < size or len(trailer) < 5:
+        raise ValueError("truncated block")
+    ctype = trailer[0]
+    if ctype == 0:
+        return block
+    if ctype == 1:
+        return snappy_decompress(block)
+    raise ValueError("unknown block compression type %d" % ctype)
+
+
+def _entry_items(block):
+    """(internal_key, value) of all entries in an uncompressed block
+    (restart-point format with prefix-shared keys)."""
+    if len(block) < 4:
+        return
+    try:
+        num_restarts = int.from_bytes(block[-4:], "little")
+        limit = len(block) - 4 - 4 * num_restarts
+        pos = 0
+        key = b""
+        while pos < limit:
+            shared, pos = _varint(block, pos)
+            non_shared, pos = _varint(block, pos)
+            vlen, pos = _varint(block, pos)
+            key = key[:shared] + bytes(block[pos:pos + non_shared])
+            pos += non_shared
+            yield key, bytes(block[pos:pos + vlen])
+            pos += vlen
+    except (ValueError, IndexError):
+        return
+
+
+def sstable_payloads(path):
+    """Decompressed contents of every data block in a .ldb/.sst file."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return
+    if len(data) < 48 or int.from_bytes(data[-8:], "little") != SSTABLE_MAGIC:
+        return
+    try:
+        footer = data[-48:-8]
+        _, p = _varint(footer, 0)
+        _, p = _varint(footer, p)
+        idx_off, p = _varint(footer, p)
+        idx_size, p = _varint(footer, p)
+        index_block = _read_block(data, idx_off, idx_size)
+    except (ValueError, IndexError):
+        return
+    for handle in _entry_values(index_block):
+        try:
+            off, q = _varint(handle, 0)
+            size, q = _varint(handle, q)
+            yield _read_block(data, off, size)
+        except (ValueError, IndexError):
+            continue
+
+
+def _entry_values(block):
+    """Values of all entries in an uncompressed block (restart-point format)."""
+    if len(block) < 4:
+        return
+    try:
+        num_restarts = int.from_bytes(block[-4:], "little")
+        limit = len(block) - 4 - 4 * num_restarts
+        pos = 0
+        while pos < limit:
+            _, pos = _varint(block, pos)
+            non_shared, pos = _varint(block, pos)
+            vlen, pos = _varint(block, pos)
+            pos += non_shared
+            yield bytes(block[pos:pos + vlen])
+            pos += vlen
+    except (ValueError, IndexError):
+        return
+
+
+def log_record_payloads(path):
+    """Logical record payloads (WriteBatches) from a .log file, reassembled
+    across 32 KiB block fragments."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return
+    fragments = []
+    for block_start in range(0, len(data), LOG_BLOCK_SIZE):
+        block = data[block_start:block_start + LOG_BLOCK_SIZE]
+        pos = 0
+        while pos + 7 <= len(block):
+            length = int.from_bytes(block[pos + 4:pos + 6], "little")
+            rtype = block[pos + 6]
+            pos += 7
+            if rtype == 0 and length == 0:
+                break
+            if pos + length > len(block):
+                break
+            payload = block[pos:pos + length]
+            pos += length
+            if rtype == 1:
+                yield bytes(payload)
+                fragments = []
+            elif rtype == 2:
+                fragments = [payload]
+            elif rtype == 3:
+                if fragments:
+                    fragments.append(payload)
+            elif rtype == 4:
+                if fragments:
+                    fragments.append(payload)
+                    yield b"".join(fragments)
+                    fragments = []
+
+
+def writebatch_items(record):
+    """All (key, value) pairs stored by a WriteBatch log record."""
+    if len(record) < 12:
+        return
+    pos = 12
+    try:
+        while pos < len(record):
+            rtype = record[pos]
+            pos += 1
+            klen, pos = _varint(record, pos)
+            key = bytes(record[pos:pos + klen])
+            pos += klen
+            if rtype == 1:
+                vlen, pos = _varint(record, pos)
+                yield key, bytes(record[pos:pos + vlen])
+                pos += vlen
+            elif rtype == 0:
+                continue
+            else:
+                break
+    except (ValueError, IndexError):
+        return
+
+
+def leveldb_payloads(db_dir):
+    """Every (user_key, value) pair we can read from a LevelDB directory.
+    user_key is None when it cannot be determined."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return
+    for name in sorted(names):
+        low = name.lower()
+        if low.endswith((".ldb", ".sst")):
+            for block in sstable_payloads(os.path.join(db_dir, name)):
+                for ikey, value in _entry_items(block):
+                    # internal key = user key + 8-byte (sequence<<8 | type)
+                    user_key = ikey[:-8] if len(ikey) >= 8 else None
+                    yield user_key, value
+    for name in sorted(names):
+        if name.lower().endswith(".log"):
+            for record in log_record_payloads(os.path.join(db_dir, name)):
+                for key, value in writebatch_items(record):
+                    yield key, value
+
+
+# ---------------------------------------------------------------- interaction
+
+GRAY = "\x1b[90m"
+CYAN = "\x1b[36m"
+RESET = "\x1b[0m"
+
+
+def _enable_console_features():
+    """Enable ANSI colors and UTF-8 output on the Windows console."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetConsoleOutputCP(65001)  # UTF-8
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_ulong()
+        kernel32.GetConsoleMode(handle, ctypes.byref(mode))
+        kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:
+        pass
+
+
+class Spinner:
+    """A \\|/- spinner inside a terminal-width box, redrawn in place."""
+
+    FRAMES = "\\|/-"
+
+    def __init__(self, text):
+        self.text = text
+        self.inner = max(1, shutil.get_terminal_size().columns - 2)
+        self.rows = -(-len(text + " " + self.FRAMES[0]) // self.inner) + 2
+        self._stop = None
+        self._thread = None
+
+    def _render(self, frame):
+        border = "+" + "=" * self.inner + "+"
+        line = "%s %s" % (self.text, frame)
+        chunks = [line[i:i + self.inner]
+                  for i in range(0, len(line), self.inner)]
+        rows = [border] + ["|" + c + " " * (self.inner - len(c)) + "|"
+                           for c in chunks] + [border]
+        return "\n".join(rows) + "\n"
+
+    def __enter__(self):
+        if sys.stdout.isatty():
+            sys.stdout.write(self._render(self.FRAMES[0]))
+            sys.stdout.flush()
+            self._stop = threading.Event()
+            self._thread = threading.Thread(target=self._spin, daemon=True)
+            self._thread.start()
+        else:
+            print(self.text)
+        return self
+
+    def _spin(self):
+        i = 1
+        while not self._stop.is_set():
+            sys.stdout.write("\x1b[%dA" % self.rows + "\x1b[J" +
+                             self._render(self.FRAMES[i % 4]))
+            sys.stdout.flush()
+            i += 1
+            self._stop.wait(0.1)
+
+    def __exit__(self, *exc):
+        if self._thread:
+            self._stop.set()
+            self._thread.join()
+        return False
+
+
+def _read_key():
+    """One keypress -> 'up', 'down', 'enter', or None."""
+    if os.name == "nt":
+        import msvcrt
+        ch = msvcrt.getwch()
+        if ch in ("\r", "\n"):
+            return "enter"
+        if ch in ("\x00", "\xe0"):  # special-key prefix
+            return {"H": "up", "P": "down"}.get(msvcrt.getwch())
+        return None
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        ch = sys.stdin.read(1)
+        if ch in ("\r", "\n"):
+            return "enter"
+        if ch == "\x1b" and sys.stdin.read(1) == "[":
+            return {"A": "up", "B": "down"}.get(sys.stdin.read(1))
+        return None
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _visible_len(s):
+    """Length of a string without ANSI escape sequences."""
+    return len(re.sub(r"\x1b\[[0-9;]*m", "", s))
+
+
+def print_box(lines):
+    """Print lines inside a terminal-width frame, hard-wrapping long ones.
+    The frame is drawn with colored spaces, so copying the text does not
+    pick up any border characters. On a non-terminal, prints as-is."""
+    if not sys.stdout.isatty():
+        for line in lines:
+            print(line)
+        return
+    inner = max(1, shutil.get_terminal_size().columns - 2)
+    border = "+" + "=" * inner + "+"
+    print(border)
+    for line in lines:
+        if line.startswith("[Hash] ") and len(line) > inner:
+            # Borderless wrap: no right border on the first row (it fills the
+            # full terminal width) and no left border on continuations, so
+            # copying the wrapped hash does not pick up border characters.
+            print("|" + line[:inner + 1])
+            rest = line[inner + 1:]
+            for i in range(0, len(rest), inner):
+                chunk = rest[i:i + inner]
+                print(chunk + " " * (inner + 1 - len(chunk)) + "|")
+        else:
+            chunks = [line[i:i + inner] for i in range(0, len(line), inner)] \
+                     if line else [""]
+            for chunk in chunks:
+                print("|" + chunk + " " * (inner - len(chunk)) + "|")
+    print(border)
+
+
+def arrow_select(title, options, default=0):
+    """Interactive selector in a box: up/down arrows, Enter to confirm.
+
+    options: list of (text, hint) tuples; the hint is rendered gray and is
+    only visible while the cursor is NOT on that option.
+    The whole box is erased after the selection, leaving no trace.
+    Falls back to a numbered prompt when there is no real terminal, and to an
+    unboxed menu when the terminal is too narrow for the box.
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return prompt_choice(
+            title, [t + ((" " + h) if h else "") for t, h in options], default)
+    _enable_console_features()
+    sel = default
+
+    hint_text = "(up/down, Enter)"
+    inner = max([len(title) + 1 + len(hint_text)] +
+                [2 + len(text) + (1 + len(hint) if hint else 0)
+                 for text, hint in options])
+    use_box = inner <= shutil.get_terminal_size().columns - 2
+
+    def display_rows():
+        """Rows the unboxed menu really occupies, counting wraps on a
+        narrow terminal (the boxed path never wraps by construction)."""
+        if use_box:
+            return len(options) + 3
+        width = shutil.get_terminal_size().columns
+        r = max(1, -(-(len(title) + 1 + len(hint_text)) // width))
+        for i, (text, hint) in enumerate(options):
+            line = "  " + text + ((" " + hint) if hint and i != sel else "")
+            r += max(1, -(-len(line) // width))
+        return r
+
+    def row(content):
+        pad = inner - _visible_len(content)
+        return "|" + content + " " * max(0, pad) + "|"
+
+    def render():
+        if use_box:
+            print("\x1b[2K" + "+" + "=" * inner + "+")
+        title_line = title + " " + GRAY + hint_text + RESET
+        print("\x1b[2K" + (row(title_line) if use_box else title_line))
+        for i, (text, hint) in enumerate(options):
+            pointer = "> " if i == sel else "· "
+            body = pointer + text + ((" " + GRAY + hint + RESET)
+                                     if hint and i != sel else "")
+            line = CYAN + body + RESET if i == sel else body
+            print("\x1b[2K" + (row(line) if use_box else line))
+        if use_box:
+            print("\x1b[2K" + "+" + "=" * inner + "+")
+
+    render()
+    while True:
+        key = _read_key()
+        if key == "enter":
+            # erase the whole menu (box or plain lines); the cursor sits one
+            # row below the last rendered line
+            sys.stdout.write("\x1b[%dA" % display_rows() + "\x1b[J")
+            return sel
+        if key == "up" and sel > 0:
+            sel -= 1
+        elif key == "down" and sel < len(options) - 1:
+            sel += 1
+        else:
+            continue
+        sys.stdout.write("\x1b[%dA" % display_rows())
+        render()
+        sys.stdout.flush()
+
+
+def prompt_choice(title, options, default=0):
+    """Numbered menu. Returns the 0-based index; Enter picks the default."""
+    print("\n" + title)
+    for i, opt in enumerate(options):
+        print("  %d) %s" % (i + 1, opt))
+    while True:
+        try:
+            raw = input("Enter number [%d]: " % (default + 1)).strip()
+        except EOFError:
+            return default
+        if raw == "":
+            return default
+        if raw.isdigit() and 1 <= int(raw) <= len(options):
+            return int(raw) - 1
+        print("Please enter a number between 1 and %d." % len(options))
+
+
+def manual_pick_path():
+    """Native folder-picker dialog (tkinter); falls back to typed input."""
+    path = None
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        path = filedialog.askdirectory(
+            title="Select the Talisman extension storage folder")
+        root.destroy()
+    except Exception:
+        path = None
+    if not path:
+        try:
+            raw = input("Enter the extension storage folder path: ").strip().strip('"')
+        except EOFError:
+            raw = ""
+        path = raw or None
+    return path
+
+
+# ---------------------------------------------------------------- self-test
+
+# GPU-verified producer vectors (modes 90052/90053, RTX 4090 cracked;
+# producer: @talismn/keyring 2.0.4, password "talisman-test-1").
+
+# era 2 (bcrypt13 of the trimmed password)
+ST_E2_BCRYPT_SALT = "d395/nO6ONs1onSiNprHHO"
+ST_E2_SALT_HEX = "58cd3a8f854beb80373bfc6f68bb5bdf"
+ST_E2_IV_HEX = "760b56a647be4683edd3db4e"
+ST_E2_CT16_HEX = "c36e62b7be81f85d5235b9d825f1f78a"
+ST_E2_LINE = ("$talisman$2$d395/nO6ONs1onSiNprHHO$"
+              "58cd3a8f854beb80373bfc6f68bb5bdf$"
+              "760b56a647be4683edd3db4e$c36e62b7be81f85d5235b9d825f1f78a")
+
+# era 1 (unhashed transform)
+ST_E1_SALT_HEX = "5262bc0eb412ac93906f790538d09b0e"
+ST_E1_IV_HEX = "105c05383b9337e6508748d1"
+ST_E1_CT16_HEX = "2bb98c9465ccb8c1fc24d64943e8e451"
+ST_E1_LINE = ("$talisman$1$5262bc0eb412ac93906f790538d09b0e$"
+              "105c05383b9337e6508748d1$2bb98c9465ccb8c1fc24d64943e8e451")
+
+
+def _varint_bytes(value):
+    out = bytearray()
+    while True:
+        b = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _write_log(path, entries):
+    out = bytearray()
+    pos_block = 0
+    for key, value in entries:
+        batch = (bytes(8) + (1).to_bytes(4, "little")
+                 + b"\x01" + _varint_bytes(len(key)) + key
+                 + _varint_bytes(len(value)) + value)
+        if pos_block + 7 + len(batch) > LOG_BLOCK_SIZE:
+            out += b"\x00" * (LOG_BLOCK_SIZE - pos_block)
+            pos_block = 0
+        out += b"\x00\x00\x00\x00" + len(batch).to_bytes(2, "little") + b"\x01" + batch
+        pos_block += 7 + len(batch)
+    with open(path, "wb") as f:
+        f.write(bytes(out))
+
+
+def _passwordcheck_b64(salt_hex, iv_hex, ct16_hex):
+    blob = bytes.fromhex(salt_hex) + bytes.fromhex(iv_hex) \
+        + bytes.fromhex(ct16_hex) + bytes(5 + 16)  # rest of ct + tag
+    return base64.b64encode(blob).decode()
+
+
+def self_test():
+    # --- 1. password record parsing (all eras + junk)
+    pw2 = {"salt": "$2b$13$" + ST_E2_BCRYPT_SALT, "isTrimmed": True,
+           "isHashed": True}
+    assert parse_password_record(json.dumps(pw2)) == (2, ST_E2_BCRYPT_SALT, False)
+    pw3 = {"salt": "$2b$13$" + ST_E2_BCRYPT_SALT, "isTrimmed": False,
+           "isHashed": True}
+    assert parse_password_record(json.dumps(pw3)) == (3, ST_E2_BCRYPT_SALT, False)
+    pw1 = {"salt": "", "isTrimmed": True, "isHashed": False}
+    assert parse_password_record(json.dumps(pw1)) == (1, None, False)
+    pw1c = {"salt": "", "isTrimmed": True, "isHashed": False,
+            "check": "{\"data\":\"x\"}"}
+    assert parse_password_record(json.dumps(pw1c)) == (1, None, True)
+    assert parse_password_record(json.dumps(42)) is None
+    assert parse_password_record(json.dumps({"isHashed": True})) is None
+
+    # --- 2. keyring record -> era 2 line
+    kr2 = {"passwordCheck": _passwordcheck_b64(ST_E2_SALT_HEX, ST_E2_IV_HEX,
+                                               ST_E2_CT16_HEX)}
+    mode, h, _ = parse_keyring_record(json.dumps(kr2),
+                                      (2, ST_E2_BCRYPT_SALT, False), [])
+    assert mode == MODE_TALISMAN_BCRYPT and h == ST_E2_LINE, h
+
+    # --- 3. keyring record -> era 1 line
+    kr1 = {"passwordCheck": _passwordcheck_b64(ST_E1_SALT_HEX, ST_E1_IV_HEX,
+                                               ST_E1_CT16_HEX)}
+    mode, h, _ = parse_keyring_record(json.dumps(kr1), (1, None, False), [])
+    assert mode == MODE_TALISMAN_PLAIN and h == ST_E1_LINE, h
+
+    # --- 4. null passwordCheck / missing password record
+    notes = []
+    assert parse_keyring_record(json.dumps({"passwordCheck": None}),
+                                (1, None, False), notes) is None
+    assert notes
+    notes = []
+    assert parse_keyring_record(json.dumps(kr1), None, notes) is None
+    assert notes
+
+    # --- 5. end-to-end through a synthetic LevelDB .log
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"password", b"\x01" + json.dumps(pw2).encode()),
+            (b"keyring", b"\x01" + json.dumps(kr2).encode()),
+            (b"settings_general", b"\x01" + json.dumps({"a": 1}).encode()),
+        ])
+        res = scan_dir(db)
+    assert len(res["hashes"]) == 1, res
+    assert res["hashes"][0]["hash"] == ST_E2_LINE, res
+    assert res["hashes"][0]["mode"] == MODE_TALISMAN_BCRYPT, res
+
+    # --- 6. legacy vault (no keyring, check blob) -> note only
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"password", b"\x01" + json.dumps(pw1c).encode()),
+        ])
+        res = scan_dir(db)
+    assert res["hashes"] == [] and "legacy (T1)" in res["note"], res
+
+    # --- 7. empty directory -> note, no crash
+    with tempfile.TemporaryDirectory() as td:
+        res = scan_dir(td)
+    assert res["hashes"] == [] and res["note"]
+
+    print("self-test OK")
+
+
+# ---------------------------------------------------------------- main
+
+def _targets_from_path(path):
+    if os.path.isdir(path):
+        return [{"path": path, "where": "Talisman"}]
+    return None
+
+
+def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+    parser = argparse.ArgumentParser(
+        description="Extract $talisman$ hashes from the Talisman browser "
+                    "extension. Offline, read-only.")
+    parser.add_argument("--dir", metavar="PATH",
+                        help="scan a specific extension storage directory "
+                             "instead of the interactive menu")
+    parser.add_argument("--all", action="store_true",
+                        help="extract from every detected installation "
+                             "without prompting")
+    parser.add_argument("--output", metavar="FILE", default=None,
+                        help="where to save the result (default: "
+                             + OUTPUT_NAME + " next to the script)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="verify the output format and exit")
+    args = parser.parse_args()
+
+    if args.self_test:
+        self_test()
+        return 0
+
+    targets = None
+    if args.dir:
+        targets = _targets_from_path(args.dir)
+        if targets is None:
+            print("error: no Talisman storage found at %s" % args.dir,
+                  file=sys.stderr)
+            return 1
+    elif args.all:
+        targets = find_stores()
+        if not targets:
+            print("No Talisman installations detected on this machine.")
+            return 1
+    else:
+        mode = arrow_select("Select mode:", [
+            ("Auto", "(recommended)"),
+            ("Manual", None),
+        ])
+        if mode == 1:
+            path = manual_pick_path()
+            if not path:
+                print("No folder selected.")
+                return 1
+            targets = _targets_from_path(path)
+            if targets is None:
+                print("error: no Talisman storage found at %s" % path,
+                      file=sys.stderr)
+                return 1
+        else:
+            targets = find_stores()
+            if not targets:
+                print("No Talisman installations detected on this machine.")
+                print("If the extension lives in a portable or unusual "
+                      "browser, run again and choose Manual — or contact us.")
+                return 1
+            options = [("All storage found", None)] + \
+                      [("%s (%s)" % (s["where"], s["path"]), None)
+                       for s in targets]
+            choice = arrow_select("Select storage:", options, default=0)
+            if choice != 0:
+                targets = [targets[choice - 1]]
+
+    all_hashes = []
+    notes = []
+    print()
+    scan_rows = 1
+    for t in targets:
+        with Spinner("Scanning %s" % t["path"]) as sp:
+            scan_rows += sp.rows
+            result = scan_dir(t["path"])
+        for e in result["hashes"]:
+            all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
+        if result["note"]:
+            notes.append(result["note"])
+
+    if sys.stdout.isatty():
+        sys.stdout.write("\x1b[%dA" % scan_rows + "\x1b[J")
+    for n in notes:
+        print("note: %s" % n, file=sys.stderr)
+
+    if not all_hashes:
+        print("\nNo crackable hash could be extracted from the scanned "
+              "storage.")
+        print("If the wallet is password-protected and extraction still "
+              "fails, contact us — we will guide you through a manual "
+              "extraction.")
+        return 1
+
+    lines = []
+    box = ["Successfully extracted!", ""]
+    seen = set()
+    for path, where, h, mode in all_hashes:
+        if h in seen:
+            continue
+        seen.add(h)
+        box.append("[Directory] %s (%s)" % (path, where))
+        _hl = "[Hash] %s" % h
+        if (not sys.stdout.isatty()) \
+                or len(_hl) <= 3 * (shutil.get_terminal_size().columns - 2):
+            box.append(_hl)
+        else:
+            box.append("[Hash] (too long to display - in the saved file)")
+        box.append("[Mode] %d" % mode)
+        box.append("")
+        lines.append(h)
+
+    output = args.output or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), OUTPUT_NAME)
+    try:
+        with open(output, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError:
+        output = os.path.join(os.getcwd(), OUTPUT_NAME)
+        with open(output, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+    box.append("Saved to %s" % output)
+    print_box(box)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
