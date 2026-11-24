@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="slush_logo" src="https://avatars.githubusercontent.com/u/88845815?v=4" /> Slush extractor
+# <img width="28" height="28" alt="sui-mini(1)" src="https://github.com/user-attachments/assets/942ce933-b9b9-42f2-8737-babaa72f0686" /> Slush extractor
 
 Extracts hashes from the Slush browser extension (Sui, ex-Sui Wallet by Mysten Labs). Cracked with our custom hashcat module:
 
