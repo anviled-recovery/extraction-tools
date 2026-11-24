@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="eternl_logo" src="https://avatars.githubusercontent.com/u/12095557?v=4" /> Eternl extractor
+# <img width="28" height="28" alt="6323b693d4cecfb380d0fb16_public(1)" src="https://github.com/user-attachments/assets/03c7c03e-c33a-4ff8-839d-b24827b493ad" /> Eternl extractor
 
 Extracts hashes from the Eternl browser extension (Cardano). Cracked with our custom hashcat module:
 
