@@ -31,9 +31,11 @@ The transform is read from the "password" record (PasswordStoreData
   $talisman$<2-5>$<bcrypt salt>$<salt hex>$<iv hex>$<ct16 hex>        (90052)
   $talcheck$<rounds>$<salt b64>$<iv b64>$<ct16 b64>                   (90054)
   $talcheckb$<2-5>$<rounds>$<bcrypt salt>$<salt b64>$<iv b64>$<ct16>  (90055)
+  $polkadot$<salt hex>$<N>$<p>$<r>$<nonce hex>$<ct16 hex>             (90043)
+  $polkadotb$<2-5>$<bcrypt salt>$<salt hex>$<N>$<p>$<r>$<nonce>$<ct16> (90056)
 
 Migrated wallets carry both generations (legacy data is never deleted),
-so both lines are emitted when present.
+so all applicable lines are emitted when present.
 """
 
 import argparse
@@ -52,6 +54,8 @@ MODE_TALISMAN_BCRYPT = 90052
 MODE_TALISMAN_PLAIN = 90053
 MODE_TALCHECK = 90054
 MODE_TALCHECKB = 90055
+MODE_POLKADOT = 90043
+MODE_POLKADOTB = 90056
 OUTPUT_NAME = "talisman-hash.txt"
 
 TALISMAN_EXTENSION_ID = "fijngjgcjhjmmpcmkeiomlglpeiijkld"
@@ -236,6 +240,60 @@ def parse_check_blob(check, password_info, notes):
             "T1 auth check, era %d" % era)
 
 
+def parse_account_record(value, password_info, notes):
+    """One 'account:0x...' pkcs8 v3 JSON -> (mode, hash_line, label), None.
+    Blob: salt(32) || N,p,r (u32 LE) || nonce(24) || tag(16) || ct.
+    Plaintext starts with the constant DER pkcs8 header (witness), so the
+    first 16 stream bytes suffice — no key material in the line."""
+    obj = _json_layers(value)
+    if not isinstance(obj, dict):
+        return None
+    enc = obj.get("encoding")
+    encoded = obj.get("encoded")
+    if not isinstance(enc, dict) or not isinstance(encoded, str):
+        return None
+    address = obj.get("address") if isinstance(obj.get("address"), str) \
+        else "<unknown>"
+    etype = enc.get("type")
+    etypes = etype if isinstance(etype, list) else [etype]
+    if "none" in etypes:
+        notes.append("account %s: not password-protected (skipped)" % address)
+        return None
+    if "scrypt" not in etypes or "xsalsa20-poly1305" not in etypes:
+        notes.append("account %s: unknown encoding type %r" % (address, etype))
+        return None
+    try:
+        blob = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        notes.append("account %s: bad base64 in encoded" % address)
+        return None
+    if len(blob) < 44 + 24 + 16 + 16:
+        notes.append("account %s: blob too short (%d bytes)"
+                     % (address, len(blob)))
+        return None
+    salt = blob[0:32]
+    n, p, r = struct.unpack_from("<III", blob, 32)
+    # wallet-side limits (util-crypto scrypt/fromU8a.ts)
+    if (n & (n - 1)) or n % 1024 or n > (1 << 20) \
+            or p < 1 or p > 4 or r < 1 or r > 16:
+        notes.append("account %s: bad scrypt params N=%d p=%d r=%d"
+                     % (address, n, p, r))
+        return None
+    nonce = blob[44:68]
+    ct16 = blob[84:100]
+    era, bcrypt_salt22, _ = password_info
+    if era == 1:
+        return (MODE_POLKADOT,
+                "$polkadot$%s$%d$%d$%d$%s$%s" % (
+                    salt.hex(), n, p, r, nonce.hex(), ct16.hex()),
+                "pkcs8 account %s (era 1)" % address)
+    return (MODE_POLKADOTB,
+            "$polkadotb$%d$%s$%s$%d$%d$%d$%s$%s" % (
+                era, bcrypt_salt22, salt.hex(), n, p, r,
+                nonce.hex(), ct16.hex()),
+            "pkcs8 account %s (era %d)" % (address, era))
+
+
 def copy_to_temp(src_dir, dst):
     """Copy a (possibly locked) LevelDB folder; returns the list of file
     paths that could not be copied. The originals are only read."""
@@ -266,6 +324,7 @@ def scan_dir(db_dir):
         password_info = None
         keyring_value = None
         saw_password_backup = None
+        account_values = []
         for key, value in leveldb_payloads(tmp):
             if not isinstance(key, bytes):
                 continue
@@ -276,6 +335,8 @@ def scan_dir(db_dir):
                 saw_password_backup = parse_password_record(value)
             elif bare.endswith(b"keyring"):
                 keyring_value = value
+            elif b"account:0x" in bare:
+                account_values.append(value)
 
         # migrated wallets keep both generations; the current 'password'
         # record describes the transform of the current passwordCheck
@@ -293,6 +354,18 @@ def scan_dir(db_dir):
             one = parse_check_blob(password_info[2], password_info, notes)
             if one:
                 found.append(one)
+
+        # pkcs8 accounts (era from the same password record)
+        if account_values:
+            if password_info is None:
+                notes.append("%d pkcs8 account(s) found but the 'password' "
+                             "record is missing - cannot determine the "
+                             "transform era" % len(account_values))
+            else:
+                for value in account_values:
+                    one = parse_account_record(value, password_info, notes)
+                    if one:
+                        found.append(one)
 
     entries = []
     seen = set()
@@ -883,6 +956,16 @@ ST_C4_LINE = ("$talcheckb$4$900000$iKBI7s6kF.XFLt3NwiFe5.$"
               "UQX16PrkoP6ONLT9oHlm6emzng/SsO15HoMad43x6Xg=$"
               "zlWp6/NcE7rX2rBRmBM5hw==$1GpdcSeTwLO2ZSL6WjJQ5Q==")
 
+# pkcs8 account vector (GPU-cracked, mode 90056; era-4 bcrypt passphrase)
+ST_P_SALT = "395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4"
+ST_P_NONCE = "6a8fb4d9fe23486d92b7dc01264b7095badf04294e7398bd"
+ST_P_CT16 = "349aa1b7a49386a1e37ed3c6505b6269"
+ST_P4_BSALT = "h9O2iHfavfH0SeZEb3C6Fu"
+ST_P4_LINE = ("$polkadotb$4$h9O2iHfavfH0SeZEb3C6Fu$395e83a8cdf2173c6186ab"
+              "d0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4$32768$1$8$6a8fb4d"
+              "9fe23486d92b7dc01264b7095badf04294e7398bd$349aa1b7a49386a1e"
+              "37ed3c6505b6269")
+
 
 def _varint_bytes(value):
     out = bytearray()
@@ -1017,7 +1100,41 @@ def self_test():
         res = scan_dir(db)
     assert [e["hash"] for e in res["hashes"]] == [ST_C1_LINE], res
 
-    # --- 8. empty directory -> note, no crash
+    # --- 8. pkcs8 account record -> era-routed lines
+    pblob = bytes.fromhex(ST_P_SALT) + struct.pack("<III", 32768, 1, 8) \
+        + bytes.fromhex(ST_P_NONCE) + bytes(16) + bytes.fromhex(ST_P_CT16) \
+        + bytes(32)
+    acct = {"encoded": base64.b64encode(pblob).decode(),
+            "encoding": {"type": ["scrypt", "xsalsa20-poly1305"]},
+            "address": "5Test"}
+    mode, h, _ = parse_account_record(json.dumps(acct), (1, None, None), [])
+    exp1 = "$polkadot$%s$32768$1$8$%s$%s" % (ST_P_SALT, ST_P_NONCE, ST_P_CT16)
+    assert mode == MODE_POLKADOT and h == exp1, h
+    mode, h, _ = parse_account_record(json.dumps(acct),
+                                      (4, ST_P4_BSALT, None), [])
+    assert mode == MODE_POLKADOTB and h == ST_P4_LINE, h
+    notes = []
+    assert parse_account_record(json.dumps({"address": "5X", "encoding":
+        {"type": "none"}, "encoded": "eA=="}), (1, None, None), notes) is None
+    assert notes
+
+    # --- 9. accounts end-to-end through a synthetic LevelDB .log
+    pw4p = dict(pw4)
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"password", b"\x01" + json.dumps(pw4p).encode()),
+            (b"account:0x" + b"aa" * 32, b"\x01" + json.dumps(acct).encode()),
+        ])
+        res = scan_dir(db)
+    # era of the ST password record is 4 but its salt22 is ST_C4_BSALT, so
+    # the emitted line carries that salt, not the vector's
+    exp4 = ST_P4_LINE.replace("$h9O2iHfavfH0SeZEb3C6Fu$",
+                              "$" + ST_C4_BSALT + "$")
+    assert [e["hash"] for e in res["hashes"]] == [exp4], res
+
+    # --- 10. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
         res = scan_dir(td)
     assert res["hashes"] == [] and res["note"]
