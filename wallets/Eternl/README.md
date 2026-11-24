@@ -1,0 +1,64 @@
+# <img width="28" height="28" alt="eternl_logo" src="https://avatars.githubusercontent.com/u/12095557?v=4" /> Eternl extractor
+
+Extracts hashes from the Eternl browser extension (Cardano). Cracked with our custom hashcat module:
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `90045` | `$eternl$<rounds>$<salt>$<nonce>$<first 16 ct bytes>` | **Seedless**: prefix covers `xprv1` + 11 bech32 chars (55 of 256 bits) |
+
+## How Eternl protects your wallet
+
+Accounts live in an IndexedDB Dexie database (`eternl-<network>-wallet`). The password field is `wallet.rootKey.prv` = `salt(32) | nonce(12) | tag(16) | ciphertext` — **PBKDF2-HMAC-SHA512** (210,012 iterations current, 19,162 legacy) → **ChaCha20-Poly1305** over a bech32 `xprv1…` root key string.
+
+ChaCha20 is a stream cipher, so the first 16 ciphertext bytes (decrypting to the constant `xprv1` prefix + bech32 charset) verify a password at ≈2^-95 — no Poly1305 tag and no key material in the hash line. Because old (`v:"1"`) and new (`v:"2"`) iteration counts can't always be told apart in raw storage, the extractor emits **both** variants per wallet — the wrong one simply never cracks.
+
+## What it does
+
+- Finds Eternl storage automatically (`chrome-extension_kmhcihpebfmpgmihbkipmjlmmioameka_0.indexeddb.leveldb` under `IndexedDB/`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
+- Emits two hash lines (iteration variants) per account, labeled `[Mode] 90045`.
+- Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
+- Windows, macOS or Linux. No third-party packages.
+
+## Requirements
+
+- Python 3.8 or newer ([python.org/downloads](https://www.python.org/downloads/)). On Windows, enable **"Add python.exe to PATH"** during installation.
+
+## Usage
+
+1. Open a terminal in this directory and run:
+
+   ```
+   python extractor.py
+   ```
+
+2. Choose a mode with the up/down arrow keys and press Enter:
+
+   ```
+   Select mode: (up/down, Enter)
+   > Auto (recommended)
+     Manual
+   ```
+
+3. **Auto**: the extractor lists the detected storage locations. **Manual**: a folder-selection window opens — pick the IndexedDB directory.
+4. The hash line(s) are saved to `eternl-hash.txt` next to the script and labeled with their `[Mode]`.
+5. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
+
+## Troubleshooting
+
+- **"No Eternl installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"no Eternl rootKey records found"** — the wallet was never password-protected, or the profile is elsewhere (try Manual). Very old (pre-2023, CCVault-era) vaults use a different format — contact us.
+
+## Support flags
+
+Usually not needed — for guided support sessions only:
+
+| Flag | Effect |
+| --- | --- |
+| `--dir PATH` | Scan a specific IndexedDB directory, skip the menu |
+| `--all` | Extract from every detected installation without prompting |
+| `--output FILE` | Save the result to a custom file |
+| `--self-test` | Verify the output format |
+
+## Security
+
+Never send the wallet storage itself — only the hash line. The line carries KDF parameters, salt, nonce and 16 bytes of ciphertext — a harmless sample that can verify a password but exposes nothing on its own.
