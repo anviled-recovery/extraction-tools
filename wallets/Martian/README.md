@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="martian_logo" src="https://avatars.githubusercontent.com/u/117044088?v=4" /> Martian extractor
+# <img width="30" height="30" alt="martian1666886649686(1)" src="https://github.com/user-attachments/assets/67ad2372-e953-48df-b8c0-6f89d19a7190" /> Martian extractor
 
 Extracts hashes from the Martian browser extension (Aptos & Sui). Cracked with our custom hashcat module:
 
