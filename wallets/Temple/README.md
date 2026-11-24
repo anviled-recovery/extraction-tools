@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="temple_logo" src="https://avatars.githubusercontent.com/u/54309991?v=4" /> Temple extractor
+# <img width="28" height="28" alt="unnamed(1)" src="https://github.com/user-attachments/assets/75363309-d95d-407c-ab6b-877722bbf1d5" /> Temple extractor
 
 Extracts a hash from the Temple browser extension (Tezos). Cracked with our custom hashcat module:
 
