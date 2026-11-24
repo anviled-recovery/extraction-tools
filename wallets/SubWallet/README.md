@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="subwallet_logo" src="https://avatars.githubusercontent.com/u/81293381?v=4" /> SubWallet extractor
+# <img width="28" height="28" alt="67776836b7bb65a0266b5550_Subwallet(1)" src="https://github.com/user-attachments/assets/59937ce4-98ec-48e0-a7a8-90b134f09ee4" /> SubWallet extractor
 
 Extracts hashes from the SubWallet browser extension (Polkadot / EVM). Cracked with our custom hashcat module and the stock one:
 
