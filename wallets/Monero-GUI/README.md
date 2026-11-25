@@ -5,6 +5,7 @@ Extracts a hash from a local Monero GUI or CLI wallet (`<name>.keys`). Cracked w
 | Mode | Format | Meaning |
 | --- | --- | --- |
 | `90022` | `$monero-short$<iv>*<ct>` | **Seedless**: only the 8-byte iv plus the first 32 bytes of the ciphertext — verification is a known-JSON-prefix check, the encrypted spend key never leaves your machine |
+| `45500` | `$monero$0*<whole .keys file hex>` | Legacy stock format (`--stock` only): the full encrypted wallet — direct storage, use only when support asks |
 
 ## How Monero protects your wallet
 
@@ -61,6 +62,7 @@ Usually not needed — for guided support sessions only:
 | `--dir PATH` | Scan a specific wallet file or directory, skip the menu |
 | `--all` | Extract from every detected wallet without prompting |
 | `--output FILE` | Save the result to a custom file |
+| `--stock` | Emit the legacy stock-hashcat format `$monero$0*` (mode 45500, whole `.keys` file as hex) instead of the seedless `$monero-short$` (mode 90022). **Warning**: the stock hash contains the full encrypted wallet |
 | `--self-test` | Verify the output format |
 
 ## Security

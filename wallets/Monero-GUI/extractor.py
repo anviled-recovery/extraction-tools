@@ -69,14 +69,28 @@ def decode_varint(data, offset=0):
 
 # ------------------------------------------------------------------ hashing
 
+MODE_STOCK = 45500
+
+
 def format_hash(iv, ct):
     return "$monero-short$%s*%s" % (iv.hex(), ct.hex())
 
 
+def format_hash_stock(data):
+    """Stock hashcat mode 45500: the WHOLE .keys file as hex. Contains the
+    full encrypted wallet — a direct-storage format, emitted only on
+    explicit --stock request."""
+    return "$monero$0*%s" % data.hex()
+
+
 # --------------------------------------------------------------- extraction
 
-def scan_file(path):
-    """-> {'hashes': [...], 'note': str|None} for one .keys file."""
+def scan_file(path, stock=False):
+    """-> {'hashes': [...], 'note': str|None} for one .keys file.
+
+    Default (stock=False): the SEEDLESS $monero-short$ prefix sample
+    (mode 90022). stock=True: the legacy stock-hashcat format $monero$0*
+    (mode 45500) — the whole .keys file hex, contains wallet material."""
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as f:
@@ -87,6 +101,19 @@ def scan_file(path):
     if size < MIN_FILE_SIZE or len(head) < MIN_FILE_SIZE:
         return {"hashes": [], "note": "%s: too small to be a Monero .keys "
                                       "file — skipped" % path}
+
+    if stock:
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            return {"hashes": [], "note": "%s: cannot read (%s)" % (path, e)}
+        name = os.path.splitext(os.path.basename(path))[0]
+        return {"hashes": [{"hash": format_hash_stock(data),
+                            "mode": MODE_STOCK,
+                            "where": "Monero wallet (%s, stock, full file)"
+                                     % name}],
+                "note": None}
 
     iv = head[0:8]
     note = None
@@ -415,6 +442,19 @@ def self_test():
                 "74acccc5929c33d6b7cf01609f0ddb72817579c4", h
     assert re.fullmatch(r"\$monero-short\$[0-9a-f]{16}\*[0-9a-f]{64}", h)
 
+    # (3b): --stock -> the whole file as $monero$0* hex (mode 45500)
+    with tempfile.NamedTemporaryFile(suffix=".keys", delete=False) as f:
+        f.write(blob)
+        tmp = f.name
+    try:
+        res_stock = scan_file(tmp, stock=True)
+    finally:
+        os.unlink(tmp)
+    assert res_stock["note"] is None and len(res_stock["hashes"]) == 1, res_stock
+    hs = res_stock["hashes"][0]
+    assert hs["mode"] == 45500, hs
+    assert hs["hash"] == "$monero$0*" + blob.hex(), hs["hash"][:60]
+
     # (4): 3-byte varint (ciphertext length 20000) parses at the right offset
     ct2_prefix = bytes.fromhex("00112233445566778899aabbccddeeff"
                                "ffeeddccbbaa99887766554433221100")
@@ -494,6 +534,12 @@ def main():
                              + OUTPUT_NAME + " next to the script)")
     parser.add_argument("--self-test", action="store_true",
                         help="verify the output format and exit")
+    parser.add_argument("--stock", action="store_true",
+                        help="emit the LEGACY stock-hashcat format $monero$0* "
+                             "(mode 45500, whole .keys file as hex) instead of "
+                             "the seedless $monero-short$ (mode 90022). "
+                             "WARNING: the stock hash contains the full "
+                             "encrypted wallet — direct storage.")
     args = parser.parse_args()
 
     if args.self_test:
@@ -548,7 +594,7 @@ def main():
     for path in targets:
         with Spinner("Scanning %s" % path) as sp:
             scan_rows += sp.rows
-            result = scan_file(path)
+            result = scan_file(path, stock=args.stock)
         for e in result["hashes"]:
             all_hashes.append((path, e["where"], e["hash"], e["mode"]))
         if result["note"]:
