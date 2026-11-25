@@ -10,12 +10,12 @@ Extracts hashes from the Eternl browser extension (Cardano). Cracked with our cu
 
 Accounts live in an IndexedDB Dexie database (`eternl-<network>-wallet`). The password field is `wallet.rootKey.prv` = `salt(32) | nonce(12) | tag(16) | ciphertext` — **PBKDF2-HMAC-SHA512** (210,012 iterations current, 19,162 legacy) → **ChaCha20-Poly1305** over a bech32 `xprv1…` root key string.
 
-ChaCha20 is a stream cipher, so the first 16 ciphertext bytes (decrypting to the constant `xprv1` prefix + bech32 charset) verify a password at ≈2^-95 — no Poly1305 tag and no key material in the hash line. Because old (`v:"1"`) and new (`v:"2"`) iteration counts can't always be told apart in raw storage, the extractor emits **both** variants per wallet — the wrong one simply never cracks.
+ChaCha20 is a stream cipher, so the first 16 ciphertext bytes (decrypting to the constant `xprv1` prefix + bech32 charset) verify a password at ≈2^-95 — no Poly1305 tag and no key material in the hash line. The iteration count is read from the record's own version tag (`v:"1"` = 19,162 iterations, `v:"2"` = 210,012), so the extractor emits exactly one correctly-parameterized line per profile.
 
 ## What it does
 
 - Finds Eternl storage automatically (`chrome-extension_kmhcihpebfmpgmihbkipmjlmmioameka_0.indexeddb.leveldb` under `IndexedDB/`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
-- Emits one hash line pair per profile (two iteration variants of the newest rootKey blob), labeled `[Mode] 90045`. All Eternl accounts share the one vault password, so one account's hash is enough; LevelDB history of past password changes and re-imports is collapsed.
+- Emits exactly one hash line per profile (the newest rootKey blob with the iteration count from its version tag), labeled `[Mode] 90045`. All Eternl accounts share the one vault password, so one account's hash is enough; LevelDB history of past password changes and re-imports is collapsed.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 

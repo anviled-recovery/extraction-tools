@@ -66,6 +66,11 @@ ROUNDS_V2 = 210012
 HEX_RUN_RE = re.compile(rb"[0-9a-fA-F]{152,600}")
 XPUB_RE = re.compile(rb"xpub1[02-9ac-hj-np-z]{8,110}")
 
+# version tag of the rootKey record: <stringtag>\x01v<stringtag>\x01<"1"|"2">
+# (v:"1" = 19162 iterations, v:"2" = 210012; the tag byte is 0x22 or 0x53
+# depending on the V8 serializer version)
+V_TAG_RE = re.compile(rb'[\x22\x53]\x01v[\x22\x53]\x01([12])')
+
 
 # ------------------------------------------------------------------ hashing
 
@@ -77,14 +82,17 @@ def format_hash(rounds, salt, nonce, ct16):
 # ---------------------------------------------------------------- extraction
 
 def _scan_records(value):
-    """One LevelDB value -> (xpub or None, list of prv hex candidates)
-    from a rootKey-ish record (marker "prv" or "rootKey" or "xpub1")."""
+    """One LevelDB value -> (xpub or None, version tag 1/2 or None,
+    list of prv hex candidates) from a rootKey-ish record (marker
+    "prv" or "rootKey" or "xpub1")."""
     if b'"prv"' not in value and b'"rootKey"' not in value \
             and b"xpub1" not in value:
-        return None, []
+        return None, None, []
     m = XPUB_RE.search(value)
     xpub = m.group(0).decode("ascii") if m else None
-    return xpub, [m2.group(0) for m2 in HEX_RUN_RE.finditer(value)]
+    vm = V_TAG_RE.search(value)
+    vtag = int(vm.group(1)) if vm else None
+    return xpub, vtag, [m2.group(0) for m2 in HEX_RUN_RE.finditer(value)]
 
 
 def parse_prv_blob(hex_str):
@@ -100,17 +108,15 @@ def parse_prv_blob(hex_str):
     return blob
 
 
-def parse_prv(hex_str):
-    """prv hex -> TWO hash lines (both iteration variants, 19162 and
-    210012; the wrong one simply never cracks) or []."""
+def parse_prv(hex_str, rounds):
+    """prv hex + iteration count -> ONE hash line or []."""
     blob = parse_prv_blob(hex_str)
     if blob is None:
         return []
     salt = blob[:32]
     nonce = blob[32:44]
     ct16 = blob[60:76]
-    return [format_hash(ROUNDS_V2, salt, nonce, ct16),
-            format_hash(ROUNDS_V1, salt, nonce, ct16)]
+    return [format_hash(rounds, salt, nonce, ct16)]
 
 
 def copy_to_temp(src_dir, dst):
@@ -140,9 +146,11 @@ def scan_dir(db_dir):
     LevelDB keeps HISTORY: password changes and re-imports leave older
     rootKey versions behind. All accounts share the one vault password,
     so only the NEWEST blob overall (later files overwrite earlier ones:
-    .ldb ascending, then .log) is emitted — one hash pair per profile."""
+    .ldb ascending, then .log) is emitted — ONE hash line per profile.
+    The iteration count comes from the record's own version tag
+    (v:"1" = 19162, v:"2" = 210012); a missing tag means the current era."""
     latest = {}  # identity -> blob bytes (newest wins)
-    freshest = None  # (write_counter, identity) — newest blob overall
+    freshest = None  # (write_counter, identity, vtag) — newest blob overall
     counter = 0
     notes = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -150,7 +158,7 @@ def scan_dir(db_dir):
         for key, value in leveldb_payloads(tmp):
             if not isinstance(value, (bytes, bytearray)):
                 continue
-            xpub, cands = _scan_records(bytes(value))
+            xpub, vtag, cands = _scan_records(bytes(value))
             for hex_str in cands:
                 blob = parse_prv_blob(hex_str)
                 if blob is None:
@@ -158,22 +166,29 @@ def scan_dir(db_dir):
                 identity = xpub or key or blob
                 counter += 1
                 latest[identity] = blob
-                freshest = (counter, identity)
+                freshest = (counter, identity, vtag)
 
     entries = []
     if freshest is not None:
-        identity = freshest[1]
+        identity, vtag = freshest[1], freshest[2]
         blob = latest[identity]
         salt, nonce, ct16 = blob[:32], blob[32:44], blob[60:76]
+        if vtag == 1:
+            rounds = ROUNDS_V1
+        elif vtag == 2:
+            rounds = ROUNDS_V2
+        else:
+            rounds = ROUNDS_V2
+            notes.append("rootKey: version tag not found — assuming the "
+                         "current era (%d iterations); if the crack "
+                         "fails, contact us" % ROUNDS_V2)
         label = "rootKey"
         if isinstance(identity, str) and identity.startswith("xpub1"):
             label = "rootKey " + identity[:16] + "… (newest of %d)" % len(latest)
         else:
             label = "rootKey (newest of %d)" % len(latest)
-        for h in (format_hash(ROUNDS_V2, salt, nonce, ct16),
-                  format_hash(ROUNDS_V1, salt, nonce, ct16)):
-            entries.append({"hash": h, "mode": MODE_ETERNL,
-                            "where": label})
+        entries.append({"hash": format_hash(rounds, salt, nonce, ct16),
+                        "mode": MODE_ETERNL, "where": label})
 
     note = None
     if not entries:
@@ -986,17 +1001,27 @@ def self_test():
     assert format_hash(19162, salt_b, nonce_b,
                        bytes.fromhex(ST_V1_CT16)) == ST_V1_LINE
 
-    # --- 2. routing: rootKey-ish record -> both variant lines
+    # --- 2. routing: rootKey-ish record with v:"2" -> one 210012 line
     rec = (b'\x01\xff\x0f\x6f\x53\x05wallet\x53\x07rootKey\x53\x03pub'
            b'\x53\x9cxpub1qqqqqqqqqqqqqq\x53\x03prv\x53\xc2\x01'
            + ST_PRV_HEX.encode() + b'\x53\x01v\x53\x012')
-    xpub, cands = _scan_records(rec)
-    assert xpub == "xpub1qqqqqqqqqqqqqq" and len(cands) == 1, (xpub, cands)
-    hs = parse_prv(cands[0])
+    xpub, vtag, cands = _scan_records(rec)
+    assert xpub == "xpub1qqqqqqqqqqqqqq" and vtag == 2 and len(cands) == 1, \
+        (xpub, vtag, cands)
     blob = bytes.fromhex(ST_PRV_HEX)
-    assert hs == [format_hash(210012, blob[:32], blob[32:44], blob[60:76]),
-                  format_hash(19162, blob[:32], blob[32:44], blob[60:76])], hs
-    assert _scan_records(b"no markers here" + ST_PRV_HEX.encode()) == (None, [])
+    hs = parse_prv(cands[0], 210012)
+    assert hs == [format_hash(210012, blob[:32], blob[32:44], blob[60:76])], hs
+    assert _scan_records(b"no markers here" + ST_PRV_HEX.encode()) == (None, None, [])
+
+    # v:"1" -> 19162; missing v tag -> None
+    rec_v1 = rec[:-1] + b'1'
+    _, vtag1, _ = _scan_records(rec_v1)
+    assert vtag1 == 1, vtag1
+    hs1 = parse_prv(cands[0], 19162)
+    assert hs1 == [format_hash(19162, blob[:32], blob[32:44], blob[60:76])], hs1
+    rec_nov = rec.replace(b'\x53\x01v\x53\x012', b'')
+    _, vtag_n, _ = _scan_records(rec_nov)
+    assert vtag_n is None, vtag_n
 
     # --- 3. end-to-end through a synthetic LevelDB .log
     with tempfile.TemporaryDirectory() as td:
@@ -1007,9 +1032,8 @@ def self_test():
             (b"idb-key:settings:1", b"\x01" + json.dumps({"a": 1}).encode()),
         ])
         res = scan_dir(db)
-    assert res["note"] is None and len(res["hashes"]) == 2, res
-    got = sorted(e["hash"] for e in res["hashes"])
-    assert got == sorted(hs), res
+    assert res["note"] is None and len(res["hashes"]) == 1, res
+    assert res["hashes"][0]["hash"] == hs[0], res
 
     # --- 4. LevelDB history: several wallets/versions -> only the NEWEST
     #        blob overall is emitted (all accounts share the vault password)
@@ -1031,8 +1055,7 @@ def self_test():
         ])
         res = scan_dir(db)
     hashes = [e["hash"] for e in res["hashes"]]
-    assert hashes == [format_hash(210012, blob[:32], blob[32:44], blob[60:76]),
-                      format_hash(19162, blob[:32], blob[32:44], blob[60:76])], res
+    assert hashes == [format_hash(210012, blob[:32], blob[32:44], blob[60:76])], res
     assert res["hashes"][0]["where"].startswith("rootKey xpub1qqqq"), res
     assert "newest of 2" in res["hashes"][0]["where"], res
 
