@@ -1,44 +1,64 @@
-# Ctrl Wallet / XDEFI extractor
+# <img width="28" height="28" alt="ctrl_logo" src="https://avatars.githubusercontent.com/u/351197046?v=4" /> Ctrl Wallet extractor
 
-Extracts crackable hashes from **Ctrl Wallet** (formerly XDEFI, shut
-down 2026-08-19) — offline, read-only.
+Extracts hashes from the Ctrl Wallet browser extension (multichain, formerly XDEFI — shut down 2026-08-19). Cracked with our custom hashcat module:
 
-## What it extracts
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `90057` | `$ctrl$<c>$<salt>$<iv>$<first 32 ct bytes>` | **Seedless**: mnemonic keystore — 32 bytes decrypt to a bip39 canary (lowercase words + spaces) |
 
-Mnemonic keystores from chrome.storage.local
-(`Local Extension Settings/hmeobnfnfcmdkdcmlblgagmfpfboieaf` LevelDB —
-the extension id survived the XDEFI→Ctrl rebrand). Keystores live
-inside the redux-persist `persist:root` JSON (possibly double-encoded);
-the extractor hunts keystore-shaped objects at any nesting depth.
+## How Ctrl protects your wallet
 
-Format (vendored `encryptDataToKeystore`): PBKDF2-HMAC-SHA256
-(`c` in `kdfparams`: 262144 in the wallet, 600000 in upstream
-xchain-crypto 1.0.8) → AES-128-CTR over the raw mnemonic phrase.
-Both `ctrl-keystore` (v3) and legacy `xchain-keystore` (v1) are
-recognized.
+The wallet keeps a **keystore** for the recovery phrase: **PBKDF2-HMAC-SHA256** (iteration count travels in the keystore — 262,144 in the wallet's own fork, 600,000 in current upstream xchain-crypto) → **AES-128-CTR** over the raw mnemonic, plus a blake2b MAC over the whole ciphertext.
 
-Only the first 32 ciphertext bytes enter the hash line; verification is
-a bip39 canary (lowercase words + spaces). The blake2b MAC is
-deliberately **not** extracted — it would require the full encrypted
-mnemonic in the line.
+We deliberately do **not** use the MAC: it would require the full encrypted phrase in the hash line (real key material — never acceptable). Instead the line carries only the first 32 ciphertext bytes, which decrypt to the start of the phrase: lowercase bip39 words separated by spaces. That "canary" verifies a password while exposing nothing on its own. Both the current `ctrl-keystore` (v3) and legacy XDEFI `xchain-keystore` (v1) containers are recognized — same crypto, different label.
 
-| Mode | Line |
-|------|------|
-| 90057 | `$ctrl$<c>$<salt hex>$<iv hex>$<ct32 hex>` |
+## What it does
+
+- Finds Ctrl/XDEFI storage automatically (`hmeobnfnfcmdkdcmlblgagmfpfboieaf` under `Local Extension Settings` — the extension id survived the rebrand) in Chrome-family browsers. Firefox's layout is not auto-detected — use Manual.
+- Emits one hash line per keystore, labeled `[Mode] 90057`. Keystores are hunted through the whole `persist:root` state, however deeply nested.
+- Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
+- Windows, macOS or Linux. No third-party packages.
+
+## Requirements
+
+- Python 3.8 or newer ([python.org/downloads](https://www.python.org/downloads/)). On Windows, enable **"Add python.exe to PATH"** during installation.
 
 ## Usage
 
-```
-python extractor.py              # interactive (auto-detect browser profiles)
-python extractor.py --all        # every detected installation
-python extractor.py --dir PATH   # a specific extension storage folder
-python extractor.py --self-test  # verify against GPU-cracked fixtures
-```
+1. Open a terminal in this directory and run:
 
-The hash lines are printed and saved to `ctrl-hash.txt` next to the
-script.
+   ```
+   python extractor.py
+   ```
 
-## Cracking
+2. Choose a mode with the up/down arrow keys and press Enter:
 
-Custom hashcat mode 90057 (anviled recovery server): PBKDF2-HMAC-SHA256
-→ AES-128-CTR prefix → bip39 canary witness.
+   ```
+   Select mode: (up/down, Enter)
+   > Auto (recommended)
+     Manual
+   ```
+
+3. **Auto**: the extractor lists the detected storage locations. **Manual**: a folder-selection window opens — pick the extension storage directory.
+4. The hash line(s) are saved to `ctrl-hash.txt` next to the script and labeled with their `[Mode]`. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file.
+5. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
+
+## Troubleshooting
+
+- **"No Ctrl Wallet installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"no Ctrl/XDEFI keystore found"** — the wallet was never set up on this profile, or the profile is elsewhere (try Manual). If the extension was already uninstalled but its profile folder remains, point Manual at the `Local Extension Settings/hmeobnfnfcmdkdcmlblgagmfpfboieaf` directory directly.
+
+## Support flags
+
+Usually not needed — for guided support sessions only:
+
+| Flag | Effect |
+| --- | --- |
+| `--dir PATH` | Scan a specific storage directory, skip the menu |
+| `--all` | Extract from every detected installation without prompting |
+| `--output FILE` | Save the result to a custom file |
+| `--self-test` | Verify the output format |
+
+## Security
+
+Never send the wallet storage itself — only the hash line. The line carries KDF parameters, salt, iv and 32 bytes of ciphertext — a harmless sample that can verify a password but exposes nothing on its own.
