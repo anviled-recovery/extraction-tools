@@ -5,6 +5,7 @@ Extracts a hash from a local Daedalus wallet database (`wallets/she.*.sqlite`). 
 | Mode | Format | Meaning |
 | --- | --- | --- |
 | `90018` | `$cardano$<verifier>` | **Seedless**: the spending-password verifier itself — a PBKDF2 password hash, no key material inside |
+| `36700` | `$cardano$2$16384$8$1$<salt>$<hash>` | **Seedless** (`--stock`, Byron era pre-2020): the scrypt spending-password check from `secret.key` / wallet backups — also just a verifier, no key material |
 
 > Why mode `90018`: the community cardano module this is based on used the 07110 slot, too close to the official numbering range — we renumbered it.
 
@@ -55,7 +56,7 @@ The verifier is a plain password hash — the encrypted root private key stays i
 
 - **"No Daedalus installations detected"** — Daedalus must have been used on this machine. If it lives in a custom location, run again and choose **Manual**.
 - **"no private_key row"** — that database is a hardware-wallet/watch-only profile; it has no spending password to crack.
-- **Byron-era wallets (pre-2020)** — the ancient pre-Shelley storage layout is not covered; contact us for a manual extraction.
+- **Byron-era wallets (pre-2020)** — run with `--stock`: the extractor scans for `secret.key` (and wallet backups) and emits the stock-hashcat 36700 scrypt check.
 
 ## Support flags
 
@@ -66,4 +67,5 @@ Usually not needed — for guided support sessions only:
 | `--dir PATH` | Scan a specific wallet database or directory, skip the menu |
 | `--all` | Extract from every detected wallet without prompting |
 | `--output FILE` | Save the result to a custom file |
+| `--stock` | Byron-era (pre-2020) mode: scan for `secret.key` files (and wallet backups) and emit stock-hashcat 36700 lines instead of the Shelley-era verifier |
 | `--self-test` | Verify the output format |

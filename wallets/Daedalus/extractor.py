@@ -24,6 +24,8 @@ Mode 90018 is our renumber of the community cardano module (the original
 """
 
 import argparse
+import base64
+import binascii
 import os
 import platform
 import re
@@ -34,10 +36,22 @@ import tempfile
 import threading
 
 MODE = 90018
+MODE_STOCK = 36700
 OUTPUT_NAME = "daedalus-hash.txt"
 
 WALLET_FILE_RE = re.compile(r"^she\.[0-9a-f]+\.sqlite$")
 MAX_DEPTH = 6
+
+# Byron-era spending password check, plain ASCII inside the CBOR of
+# secret.key / wallet backups: log2(N)|r|p|salt_b64|hash_b64
+# (scrypt over CBOR(BLAKE2b-256(password)); format documented by hashcat's
+# tools/cardano2hashcat.py for mode 36700)
+BYRON_CHECK_RE = re.compile(
+    rb"([0-9]{1,2})\|([0-9]{1,3})\|([0-9]{1,3})\|"
+    rb"([A-Za-z0-9+/]+={0,2})\|([A-Za-z0-9+/]+={0,2})")
+BYRON_HASH_LEN = 32
+BYRON_SALT_MIN = 8
+BYRON_SALT_MAX = 64
 
 
 # ---------------------------------------------------------------- discovery
@@ -150,6 +164,80 @@ def scan_file(path):
     return {"hashes": [{"hash": format_hash(blob), "mode": MODE,
                         "where": "Daedalus wallet (%s)" % label}],
             "note": None}
+
+
+def format_hash_stock(scrypt_n, r, p, salt, stored):
+    """Stock hashcat mode 36700: $cardano$2$<N>$<r>$<p>$<salt hex>$<hash hex>.
+    A scrypt verifier of the spending password — no key material (seedless
+    by nature, like the Shelley verifier)."""
+    return "$cardano$2$%d$%d$%d$%s$%s" % (
+        scrypt_n, r, p, salt.hex(), stored.hex())
+
+
+def scan_file_stock(path):
+    """Byron-era secret.key / wallet backup -> stock 36700 lines.
+    The spending-password check string (log2(N)|r|p|salt|hash) is plain
+    ASCII inside the CBOR, so it is read out by pattern."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return {"hashes": [], "note": "%s: cannot read (%s)" % (path, e)}
+
+    lines = []
+    for m in BYRON_CHECK_RE.finditer(data):
+        log_n, r, p, salt_b64, hash_b64 = m.groups()
+        try:
+            salt = base64.b64decode(salt_b64, validate=True)
+            stored = base64.b64decode(hash_b64, validate=True)
+        except binascii.Error:
+            continue
+        if len(stored) != BYRON_HASH_LEN:
+            continue
+        if not (BYRON_SALT_MIN <= len(salt) <= BYRON_SALT_MAX):
+            continue
+        h = format_hash_stock(1 << int(log_n), int(r), int(p), salt, stored)
+        if h not in lines:
+            lines.append(h)
+
+    name = os.path.splitext(os.path.basename(path))[0]
+    note = None
+    if not lines:
+        note = ("%s: no Byron-era spending password check found (a "
+                "Shelley-era wallet does not store one)" % path)
+    return {"hashes": [{"hash": h, "mode": MODE_STOCK,
+                        "where": "Daedalus wallet, Byron era (%s)" % name}
+                       for h in lines],
+            "note": note}
+
+
+def find_secret_keys():
+    """-> [paths] of Byron-era secret.key files under Daedalus dirs."""
+    found = set()
+    for root in candidate_roots():
+        stack = [(root, 0)]
+        while stack:
+            path, depth = stack.pop()
+            if depth >= MAX_DEPTH:
+                continue
+            try:
+                with os.scandir(path) as it:
+                    for entry in it:
+                        if entry.name == "secret.key" and entry.is_file():
+                            found.add(entry.path)
+                            continue
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        if depth == 0 \
+                                and not entry.name.lower().startswith("daedalus"):
+                            continue
+                        stack.append((entry.path, depth + 1))
+            except OSError:
+                continue
+    return sorted(found)
 
 
 # ---------------------------------------------------------------- interaction
@@ -492,6 +580,44 @@ def self_test():
         os.unlink(tmp)
     assert res["hashes"] == [] and res["note"]
 
+    # Byron-era stock path (hashcat 36700 ST vector, password "TryGu3ssMe")
+    st_salt = bytes.fromhex(
+        "582024d30367feda5ece6185c0b1eeb70af43746ce7c48c3a7cf09afcdf01f636df7")
+    st_hash = bytes.fromhex(
+        "6379785ebb2033411f194070c7a925ae367e932a9b7f1e0248c14eec7a561699")
+    # chain semantics: scrypt(16384, 8, 1) over CBOR(BLAKE2b-256(pw))
+    msg = b"\x58\x20" + hashlib.blake2b(b"TryGu3ssMe", digest_size=32).digest()
+    out = hashlib.scrypt(msg, salt=st_salt, n=16384, r=8, p=1, dklen=32,
+                         maxmem=256 * 1024 * 1024)
+    assert out == st_hash, "36700 ST vector does not reproduce"
+
+    key_blob = (b"\x00\x01\x02CBORJUNK"
+                + b"14|8|1|" + base64.b64encode(st_salt) + b"|"
+                + base64.b64encode(st_hash)
+                + b"\x00\xffmorejunk")
+    with tempfile.NamedTemporaryFile(suffix=".key", delete=False) as f:
+        f.write(key_blob)
+        tmp = f.name
+    try:
+        res = scan_file_stock(tmp)
+    finally:
+        os.unlink(tmp)
+    assert res["note"] is None and len(res["hashes"]) == 1, res
+    hs = res["hashes"][0]
+    assert hs["mode"] == 36700, hs
+    assert hs["hash"] == ("$cardano$2$16384$8$1$" + st_salt.hex() + "$"
+                          + st_hash.hex()), hs["hash"]
+
+    # Shelley blob without the ASCII check -> note, no crash
+    with tempfile.NamedTemporaryFile(suffix=".key", delete=False) as f:
+        f.write(b"\xde\xad\xbe\xef" * 32)
+        tmp = f.name
+    try:
+        res = scan_file_stock(tmp)
+    finally:
+        os.unlink(tmp)
+    assert res["hashes"] == [] and res["note"]
+
     print("self-test OK")
 
 
@@ -545,6 +671,11 @@ def main():
                              + OUTPUT_NAME + " next to the script)")
     parser.add_argument("--self-test", action="store_true",
                         help="verify the output format and exit")
+    parser.add_argument("--stock", action="store_true",
+                        help="scan for Byron-era secret.key files and emit "
+                             "the stock-hashcat 36700 lines (scrypt spending "
+                             "password check) instead of the Shelley-era "
+                             "PBKDF2 verifier (mode 90018)")
     args = parser.parse_args()
 
     if args.self_test:
@@ -552,7 +683,29 @@ def main():
         return 0
 
     targets = None
-    if args.dir:
+    if args.stock:
+        if args.dir:
+            if os.path.isfile(args.dir):
+                targets = [args.dir]
+            elif os.path.isdir(args.dir):
+                targets = []
+                for dirpath, _dn, filenames in os.walk(args.dir):
+                    for name in sorted(filenames):
+                        if name == "secret.key":
+                            targets.append(os.path.join(dirpath, name))
+            if not targets:
+                print("error: no Byron-era secret.key found at %s"
+                      % args.dir, file=sys.stderr)
+                return 1
+        else:
+            targets = find_secret_keys()
+            if not targets:
+                print("No Byron-era (pre-2020) Daedalus secret.key detected "
+                      "on this machine.")
+                print("If you keep a secret.key or a wallet backup "
+                      "elsewhere, point at it with --dir PATH.")
+                return 1
+    elif args.dir:
         targets = _targets_from_path(args.dir)
         if targets is None:
             print("error: no Daedalus wallet found at %s" % args.dir,
@@ -598,7 +751,7 @@ def main():
     for path in targets:
         with Spinner("Scanning %s" % path) as sp:
             scan_rows += sp.rows
-            result = scan_file(path)
+            result = scan_file_stock(path) if args.stock else scan_file(path)
         for e in result["hashes"]:
             all_hashes.append((path, e["where"], e["hash"], e["mode"]))
         if result["note"]:
