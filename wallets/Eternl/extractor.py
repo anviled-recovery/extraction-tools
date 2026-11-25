@@ -64,6 +64,7 @@ ROUNDS_V1 = 19162
 ROUNDS_V2 = 210012
 
 HEX_RUN_RE = re.compile(rb"[0-9a-fA-F]{152,600}")
+XPUB_RE = re.compile(rb"xpub1[02-9ac-hj-np-z]{8,110}")
 
 
 # ------------------------------------------------------------------ hashing
@@ -76,24 +77,34 @@ def format_hash(rounds, salt, nonce, ct16):
 # ---------------------------------------------------------------- extraction
 
 def _scan_records(value):
-    """One LevelDB value -> list of prv hex candidates from a rootKey-ish
-    record (marker "prv" or "rootKey" or "xpub1" present)."""
+    """One LevelDB value -> (xpub or None, list of prv hex candidates)
+    from a rootKey-ish record (marker "prv" or "rootKey" or "xpub1")."""
     if b'"prv"' not in value and b'"rootKey"' not in value \
             and b"xpub1" not in value:
-        return []
-    return [m.group(0) for m in HEX_RUN_RE.finditer(value)]
+        return None, []
+    m = XPUB_RE.search(value)
+    xpub = m.group(0).decode("ascii") if m else None
+    return xpub, [m2.group(0) for m2 in HEX_RUN_RE.finditer(value)]
+
+
+def parse_prv_blob(hex_str):
+    """prv hex -> raw blob bytes or None."""
+    if len(hex_str) % 2:
+        return None
+    try:
+        blob = bytes.fromhex(hex_str.decode("ascii"))
+    except ValueError:
+        return None
+    if len(blob) < 32 + 12 + 16 + 16:
+        return None
+    return blob
 
 
 def parse_prv(hex_str):
     """prv hex -> TWO hash lines (both iteration variants, 19162 and
     210012; the wrong one simply never cracks) or []."""
-    if len(hex_str) % 2:
-        return []
-    try:
-        blob = bytes.fromhex(hex_str.decode("ascii"))
-    except ValueError:
-        return []
-    if len(blob) < 32 + 12 + 16 + 16:
+    blob = parse_prv_blob(hex_str)
+    if blob is None:
         return []
     salt = blob[:32]
     nonce = blob[32:44]
@@ -124,21 +135,45 @@ def copy_to_temp(src_dir, dst):
 def scan_dir(db_dir):
     """Scan an Eternl IndexedDB LevelDB directory for rootKey records.
     The folder is copied to a temporary directory first so a running
-    browser's file locks cannot break the read."""
-    entries = []
+    browser's file locks cannot break the read.
+
+    LevelDB keeps HISTORY: password changes and re-imports leave older
+    rootKey versions behind. One wallet = one xpub, so records are
+    grouped by xpub and only the NEWEST blob (later files overwrite
+    earlier ones: .ldb ascending, then .log) is emitted per wallet."""
+    latest = {}  # identity -> blob bytes (newest wins)
+    order = []   # first-seen identity order, for stable output
     notes = []
-    seen = set()
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        for _key, value in leveldb_payloads(tmp):
+        for key, value in leveldb_payloads(tmp):
             if not isinstance(value, (bytes, bytearray)):
                 continue
-            for hex_str in _scan_records(bytes(value)):
-                for h in parse_prv(hex_str):
-                    if h not in seen:
-                        seen.add(h)
-                        entries.append({"hash": h, "mode": MODE_ETERNL,
-                                        "where": "rootKey"})
+            xpub, cands = _scan_records(bytes(value))
+            for hex_str in cands:
+                blob = parse_prv_blob(hex_str)
+                if blob is None:
+                    continue
+                identity = xpub or key or blob
+                if identity not in latest:
+                    order.append(identity)
+                latest[identity] = blob
+
+    entries = []
+    seen = set()
+    for identity in order:
+        blob = latest[identity]
+        salt, nonce, ct16 = blob[:32], blob[32:44], blob[60:76]
+        label = "rootKey"
+        if isinstance(identity, str) and identity.startswith("xpub1"):
+            label = "rootKey " + identity[:16] + "…"
+        for h in (format_hash(ROUNDS_V2, salt, nonce, ct16),
+                  format_hash(ROUNDS_V1, salt, nonce, ct16)):
+            if h in seen:
+                continue
+            seen.add(h)
+            entries.append({"hash": h, "mode": MODE_ETERNL,
+                            "where": label})
 
     note = None
     if not entries:
@@ -955,13 +990,13 @@ def self_test():
     rec = (b'\x01\xff\x0f\x6f\x53\x05wallet\x53\x07rootKey\x53\x03pub'
            b'\x53\x9cxpub1qqqqqqqqqqqqqq\x53\x03prv\x53\xc2\x01'
            + ST_PRV_HEX.encode() + b'\x53\x01v\x53\x012')
-    cands = _scan_records(rec)
-    assert len(cands) == 1, cands
+    xpub, cands = _scan_records(rec)
+    assert xpub == "xpub1qqqqqqqqqqqqqq" and len(cands) == 1, (xpub, cands)
     hs = parse_prv(cands[0])
     blob = bytes.fromhex(ST_PRV_HEX)
     assert hs == [format_hash(210012, blob[:32], blob[32:44], blob[60:76]),
                   format_hash(19162, blob[:32], blob[32:44], blob[60:76])], hs
-    assert _scan_records(b"no markers here" + ST_PRV_HEX.encode()) == []
+    assert _scan_records(b"no markers here" + ST_PRV_HEX.encode()) == (None, [])
 
     # --- 3. end-to-end through a synthetic LevelDB .log
     with tempfile.TemporaryDirectory() as td:
@@ -976,7 +1011,40 @@ def self_test():
     got = sorted(e["hash"] for e in res["hashes"])
     assert got == sorted(hs), res
 
-    # --- 4. empty directory -> note, no crash
+    # --- 4. LevelDB history: two versions of the SAME xpub -> newest only;
+    #        a second xpub is a different wallet -> emitted too
+    old_blob = (b"\xee" * 32 + b"\xdd" * 12 + b"\x00" * 16 + b"\xcc" * 16
+                + b"\x22" * 145).hex()
+    old_rec = (b'\x01\x53\x07rootKey\x53\x03pub'
+               b'\x53\x9cxpub1qqqqqqqqqqqqqq\x53\x03prv\x53\xc2\x01'
+               + old_blob.encode() + b'\x53\x01v\x53\x012')
+    other_rec = (b'\x01\x53\x07rootKey\x53\x03pub'
+                 b'\x53\x9cxpub1zzzzzzzzzzzzzz\x53\x03prv\x53\xc2\x01'
+                 + old_blob.encode() + b'\x53\x01v\x53\x012')
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"idb-key:list:1", old_rec),   # older version first
+            (b"idb-key:list:2", other_rec), # different wallet
+            (b"idb-key:list:1", rec),       # newest version of wallet 1
+        ])
+        res = scan_dir(db)
+    hashes = [e["hash"] for e in res["hashes"]]
+    # newest blob of wallet 1 = ST_PRV_HEX -> both variant lines present...
+    assert format_hash(210012, blob[:32], blob[32:44], blob[60:76]) in hashes
+    assert format_hash(19162, blob[:32], blob[32:44], blob[60:76]) in hashes
+    # ...and wallet 1's OLD blob appears only as wallet 2's lines
+    ob = bytes.fromhex(old_blob)
+    stale = {format_hash(210012, ob[:32], ob[32:44], ob[60:76]),
+             format_hash(19162, ob[:32], ob[32:44], ob[60:76])}
+    labels = {e["hash"]: e["where"] for e in res["hashes"]}
+    for h in stale:
+        assert h in labels, res
+        assert labels[h].startswith("rootKey xpub1zzzz"), labels[h]
+    assert len(hashes) == 4, res  # 2 wallets x 2 variants, nothing stale
+
+    # --- 5. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
         res = scan_dir(td)
     assert res["hashes"] == [] and res["note"]
