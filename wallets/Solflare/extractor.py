@@ -576,11 +576,52 @@ def _decode_idb_key(raw):
     return None
 
 
+_SC_STR_RUN = re.compile(rb"[A-Za-z0-9+/][ -~]{3,}")
+_SC_NAME_RUN = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,39}")
+
+
+def _sc_value_at(blob, j):
+    """Value following a field name in a Firefox structured-clone blob:
+    string (printable run, must start with a base64-ish char), or bool,
+    or a uint32 number (after zero padding)."""
+    for s in range(j, min(j + 12, len(blob))):
+        if blob[s] in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/":
+            m = _SC_STR_RUN.match(blob[s:])
+            if m:
+                return m.group(0).decode("ascii", "replace")
+    for s in range(j, min(j + 12, len(blob) - 3)):
+        if blob[s] == 0:
+            continue
+        v = int.from_bytes(blob[s:s + 4], "little")
+        if v == 1:
+            return True
+        if 2 <= v <= 10 ** 9:
+            return v
+        break
+    return None
+
+
+def sc_fields(blob):
+    """Tolerant field map of a Firefox structured-clone blob (extension
+    storage stores OBJECT values this way: field names as tagged ASCII,
+    values as tagged strings/numbers). Returns every (name -> value)
+    pair that parses; callers pick the names they know."""
+    blob = bytes(blob)
+    out = {}
+    for m in _SC_NAME_RUN.finditer(blob):
+        name = m.group(0).decode()
+        if name in out:
+            continue
+        v = _sc_value_at(blob, m.end())
+        if v is not None:
+            out[name] = v
+    return out
+
+
 def extract_json_value(blob):
-    """structured-clone blob -> the embedded JSON value (object/list/
-    string), or None. Scans for the first position where a JSON value
-    parses; the ~30-byte header and the terminator trailer are skipped
-    by construction."""
+    """structured-clone blob -> the embedded value. Two real-world
+    shapes: a JSON text stored as a string (scan + raw_decode), or a
+    structured-clone OBJECT (field map via sc_fields)."""
     blob = bytes(blob)
     for i in range(len(blob)):
         c = blob[i]
@@ -592,7 +633,8 @@ def extract_json_value(blob):
         except ValueError:
             continue
         return obj
-    return None
+    fields = sc_fields(blob)
+    return fields if fields else None
 
 
 def _read_idb_dir(db_dir):
@@ -627,7 +669,8 @@ def _read_idb_dir(db_dir):
             cur = con.cursor()
             stores = [r[0] for r in cur.execute(
                 "SELECT name FROM object_store")]
-            if "store" not in stores:
+            if not any(s in ("store", "storage-local-data", "keyval")
+                       for s in stores):
                 return
             for raw_key, data in cur.execute("SELECT key, data FROM object_data"):
                 key = _decode_idb_key(raw_key)
@@ -685,6 +728,26 @@ def firefox_storage_records(wanted_keys):
                     yield profile, key, data
 
 
+_SC_DATA_FIELDS = ("kdf", "encrypted64", "salt64", "nonce64",
+                   "iterations", "digest", "encoding")
+
+
+def _sc_normalize(obj):
+    """Firefox stores OBJECT values as structured-clone field maps, so a
+    Solflare vault record arrives flat ({locked, data: <junk>, kdf,
+    encrypted64, ...}) instead of nested ({locked, data: {...}}).
+    Rebuild the record shape parse_record expects; JSON-text records
+    (already nested) pass through unchanged."""
+    if not isinstance(obj, dict):
+        return obj
+    if isinstance(obj.get("data"), dict):
+        return obj
+    inner = {k: obj[k] for k in _SC_DATA_FIELDS if k in obj}
+    if not inner:
+        return obj
+    return {"locked": obj.get("locked"), "data": inner}
+
+
 def scan_firefox(profile):
     """Firefox profile -> entries from its extension IndexedDB storage.
     Mirrors scan_dir: one hash per record kind, plus the xpass harvest and
@@ -697,7 +760,7 @@ def scan_firefox(profile):
         if p != profile:
             continue
         matched = True
-        obj = extract_json_value(data)
+        obj = _sc_normalize(extract_json_value(data))
         if obj is None:
             continue
         raw = json.dumps(obj).encode("utf-8")
@@ -1410,6 +1473,33 @@ def self_test():
     assert len(ff_entries) == 1 and ff_entries[0]["hash"] == expected_ff, \
         ff_entries
     assert ff_entries[0]["hash"].startswith("$solflare$1$100000$")
+
+    # Firefox structured-clone OBJECT shape (no JSON text inside the blob):
+    # field names/values as tagged runs -> sc_fields + _sc_normalize
+    def _scf(name, value):
+        return (b"\x0d\x18\x08" + name + b"\x01\x13\x00\x00\x11\x40\x20"
+                + value + b"\x00\x00")
+    sc_blob = (b"\x88\x0a\xa0\x03\x00\x09\x00\x00\x00\xf1\xff\x00\x00\x00\x00\x08"
+               b"\x00\xff\xff\x06\x00\x00\x80\x04\x00\xff\xfflocked"
+               b"\x00\x00\x01\x00\x00\x00\x02\x00\xff\xff"
+               b"\x04\x0d\x18\x0cdata\x01\x2c\x01\x01\x01\x30\x00\x03"
+               + _scf(b"kdf", b"pbkdf2")
+               + _scf(b"encrypted64", st_parts[5].encode())
+               + _scf(b"nonce64", st_parts[4].encode())
+               + _scf(b"salt64", st_parts[3].encode())
+               + b"iterations" + b"\x00" * 6 + st_iters.to_bytes(4, "little")
+               + b"\x03\x00\xff\xff"
+               + _scf(b"digest", b"sha256")
+               + _scf(b"encoding", b"base64")
+               + b"\x00" * 4 + b"\x13\x00\xff\xff")
+    sc_obj = extract_json_value(sc_blob)
+    assert sc_obj is not None and sc_obj.get("kdf") == "pbkdf2", sc_obj
+    assert sc_obj.get("iterations") == st_iters, sc_obj
+    sc_norm = _sc_normalize(sc_obj)
+    assert json.loads(json.dumps(sc_norm))["data"]["encrypted64"] == st_parts[5]
+    sc_rec = parse_record(json.dumps(sc_norm).encode("utf-8"))
+    assert sc_rec is not None, sc_norm
+    assert sc_rec["iterations"] == st_iters and sc_rec["nonce"] == st_nonce
 
     print("self-test OK")
 

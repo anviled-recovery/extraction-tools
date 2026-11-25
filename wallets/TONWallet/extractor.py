@@ -623,11 +623,52 @@ def _decode_idb_key(raw):
     return None
 
 
+_SC_STR_RUN = re.compile(rb"[A-Za-z0-9+/][ -~]{3,}")
+_SC_NAME_RUN = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,39}")
+
+
+def _sc_value_at(blob, j):
+    """Value following a field name in a Firefox structured-clone blob:
+    string (printable run, must start with a base64-ish char), or bool,
+    or a uint32 number (after zero padding)."""
+    for s in range(j, min(j + 12, len(blob))):
+        if blob[s] in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/":
+            m = _SC_STR_RUN.match(blob[s:])
+            if m:
+                return m.group(0).decode("ascii", "replace")
+    for s in range(j, min(j + 12, len(blob) - 3)):
+        if blob[s] == 0:
+            continue
+        v = int.from_bytes(blob[s:s + 4], "little")
+        if v == 1:
+            return True
+        if 2 <= v <= 10 ** 9:
+            return v
+        break
+    return None
+
+
+def sc_fields(blob):
+    """Tolerant field map of a Firefox structured-clone blob (extension
+    storage stores OBJECT values this way: field names as tagged ASCII,
+    values as tagged strings/numbers). Returns every (name -> value)
+    pair that parses; callers pick the names they know."""
+    blob = bytes(blob)
+    out = {}
+    for m in _SC_NAME_RUN.finditer(blob):
+        name = m.group(0).decode()
+        if name in out:
+            continue
+        v = _sc_value_at(blob, m.end())
+        if v is not None:
+            out[name] = v
+    return out
+
+
 def extract_json_value(blob):
-    """structured-clone blob -> the embedded JSON value (object/list/
-    string), or None. Scans for the first position where a JSON value
-    parses; the ~30-byte header and the terminator trailer are skipped
-    by construction."""
+    """structured-clone blob -> the embedded value. Two real-world
+    shapes: a JSON text stored as a string (scan + raw_decode), or a
+    structured-clone OBJECT (field map via sc_fields)."""
     blob = bytes(blob)
     for i in range(len(blob)):
         c = blob[i]
@@ -639,7 +680,8 @@ def extract_json_value(blob):
         except ValueError:
             continue
         return obj
-    return None
+    fields = sc_fields(blob)
+    return fields if fields else None
 
 
 def _read_idb_dir(db_dir):
@@ -674,7 +716,8 @@ def _read_idb_dir(db_dir):
             cur = con.cursor()
             stores = [r[0] for r in cur.execute(
                 "SELECT name FROM object_store")]
-            if "store" not in stores:
+            if not any(s in ("store", "storage-local-data", "keyval")
+                       for s in stores):
                 return
             for raw_key, data in cur.execute("SELECT key, data FROM object_data"):
                 key = _decode_idb_key(raw_key)
