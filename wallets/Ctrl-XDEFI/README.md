@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="ctrl_logo" src="https://avatars.githubusercontent.com/u/351197046?v=4" /> Ctrl Wallet extractor
+# <img width="28" height="28" alt="unnamed(2)" src="https://github.com/user-attachments/assets/ae133663-2b03-43b7-808c-cf09b6592682" /> Ctrl Wallet extractor
 
 Extracts hashes from the Ctrl Wallet browser extension (multichain, formerly XDEFI — shut down 2026-08-19). Cracked with our custom hashcat module:
 
