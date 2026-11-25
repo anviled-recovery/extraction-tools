@@ -4,9 +4,9 @@ Extracts the encrypted **master key** of a local Phantom wallet. Cracked with ou
 
 | Mode | Format | Meaning |
 | --- | --- | --- |
-| `90011` | `$phantom$4096$8$1$<salt>$<nonce>$<encrypted>` (base58) | **Seedless**: scrypt-era master-key wrapper |
-| `90012` | `$phantom$<salt>$<nonce>$<encrypted>` (base64) | **Seedless**: pbkdf2-era master-key wrapper |
-| `90013` | legacy direct format | Legacy (direct-encrypted) master-key wrapper |
+| `90011` | `$phantom$4096$8$1$<salt>$<nonce>$<encrypted>` (base58) | **Seedless**: scrypt-era (2023+) master-key wrapper — the wrapper holds random KDF key material, not the seed |
+| `90012` | `$phantom$<salt>$<nonce>$<encrypted>` (base64) | **Seedless**: pbkdf2-era (2022-2023) master-key wrapper — same, random key material only |
+| `90013` | `$phantom$<salt>$<nonce>$<first 16 ct bytes>` (base64) | **Seedless**: legacy sollet-era (2021) direct vault — 16 bytes decrypt to the constant `{"seed":"` / `{"mnemonic":"` prefix, no tag and no seed material |
 
 ## How Phantom protects your wallet
 
