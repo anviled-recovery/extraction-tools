@@ -18,7 +18,8 @@ Private-key keystores (ct exactly 32 bytes = the whole secret) are declined with
 
 ## What it does
 
-- Finds Keplr storage automatically: Chrome / Brave (`dmkamcknogkgcdfhhbddcghachkejeap`) and Edge (`ocodgmmffbkkeecmadcijjhkmeohinei`) under `Local Extension Settings`. Firefox's IndexedDB layout is not auto-detected — use Manual.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
+- Finds Keplr storage automatically: Chrome / Brave (`dmkamcknogkgcdfhhbddcghachkejeap`) and Edge (`ocodgmmffbkkeecmadcijjhkmeohinei`) under `Local Extension Settings`, plus every Firefox profile that holds Keplr records.
 - Emits one hash per vault era found, labeled `[Mode] 90028` or `[Mode] 90029`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -49,7 +50,7 @@ Private-key keystores (ct exactly 32 bytes = the whole secret) are declined with
 
 ## Troubleshooting
 
-- **"No Keplr Wallet installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Keplr Wallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"incomplete vault/* records"** — the profile has only part of the VaultService triple (salt/cipher/mac); all three are required.
 - **"keystore type privateKey"** — that KeyStore holds a raw private key; a safe hash cannot be made from it.
 - **"keystore kdf … (mobile pbkdf2/sha256 variant)"** — those files come from the Keplr mobile app; the desktop extractor does not cover them.

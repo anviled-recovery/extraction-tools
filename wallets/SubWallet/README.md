@@ -15,7 +15,8 @@ Since 2023-04 SubWallet uses a **master password**: all new accounts are encrypt
 
 ## What it does
 
-- Finds SubWallet storage automatically (`onhogfjeacnfoofkfgppdlbmlmnplgbn` under `Local Extension Settings`) in Chrome-family browsers. Firefox's IndexedDB layout is not auto-detected — use Manual.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
+- Finds SubWallet storage automatically (`onhogfjeacnfoofkfgppdlbmlmnplgbn` under `Local Extension Settings`) in Chrome-family browsers, plus every Firefox profile that holds SubWallet records.
 - Emits the bcrypt verifier when present plus one hash per account, labeled `[Mode] 3200` or `[Mode] 90043`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -46,7 +47,7 @@ Since 2023-04 SubWallet uses a **master password**: all new accounts are encrypt
 
 ## Troubleshooting
 
-- **"No SubWallet installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No SubWallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"account …: not password-protected (skipped)"** — that account was created without a password (or is a watch-only account); there is nothing to crack.
 - **No bcrypt line extracted** — the wallet is from the per-account era (before 2023-04) or the master password was never set; the per-account scrypt lines are the targets then.
 

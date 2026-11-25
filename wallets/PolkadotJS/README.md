@@ -20,7 +20,8 @@ Accounts without a password (`type: none`), watch-only and Ledger/hardware accou
 
 ## What it does
 
-- Finds polkadot{.js} storage automatically (`mopnmbcafieddcagagdcbnhejhlodfdd` under `Local Extension Settings`) in Chrome-family browsers. Firefox's IndexedDB layout is not auto-detected — use Manual.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
+- Finds polkadot{.js} storage automatically (`mopnmbcafieddcagagdcbnhejhlodfdd` under `Local Extension Settings`) in Chrome-family browsers, plus every Firefox profile that holds polkadot{.js} account records.
 - Emits one hash per account, labeled `[Mode] 90043` or `[Mode] 90044`. Old accounts keep their era until the password is changed — a long-untouched 2019–2020 account can still be legacy.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -51,7 +52,7 @@ Accounts without a password (`type: none`), watch-only and Ledger/hardware accou
 
 ## Troubleshooting
 
-- **"No polkadot{.js} installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No polkadot{.js} installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"account …: not password-protected (skipped)"** — that account was created without a password; there is nothing to crack.
 - **"account …: bad scrypt params"** — the blob's KDF parameters are outside what the wallet itself accepts; contact us, we will look manually.
 
