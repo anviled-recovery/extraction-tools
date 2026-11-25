@@ -1,6 +1,10 @@
 # <img width="28" height="28" alt="Exodus_symbol(1)" src="https://github.com/user-attachments/assets/567302f1-1e14-4db5-a9ef-cf8fddc37391" /> ExodusWeb3 extractor
 
-Extracts an `EXODUS:...` hash from the **Exodus Web3 browser extension** (Chrome, Edge, Brave, Opera, Vivaldi, and other Chromium browsers). Compatible with **hashcat mode 28200** (`Exodus Desktop Wallet (scrypt)`).
+Extracts an `EXODUS:...` hash from the **Exodus Web3 browser extension** (Chrome, Edge, Brave, Opera, Vivaldi, and other Chromium browsers). Cracked with the stock hashcat mode:
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `28200` | `EXODUS:<N>:<r>:<p>:<salt>:<iv>:<wrapped blob key>:<GCM tag>` | **Seedless**: only the wrapped blob key + its GCM tag — no seed material |
 
 ## How the extension protects your wallet
 
@@ -43,11 +47,7 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 4. **Auto**: the extractor lists every browser profile where Exodus Web3 is installed. Pick one, or choose **All installations found**.
    **Manual**: a folder-selection window opens — pick the extension's storage folder.
 
-5. The hash line(s) are saved to `exodusweb3-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`:
-
-   | Mode | Meaning |
-   | --- | --- |
-   | `28200` | Exodus wallet (scrypt), hashcat's stock mode |
+5. The hash line(s) are saved to `exodusweb3-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`.
 
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../../inquiries/wallet-recovery.md) template.
 

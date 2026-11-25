@@ -1,6 +1,13 @@
 # <img width="28" height="28" alt="electron_cash_logo" src="https://avatars.githubusercontent.com/u/43519373?v=4" /> Electron Cash extractor
 
-Extracts a `$electrum$` hash from a local Electron Cash wallet. Compatible with **hashcat mode 16600**, our **custom mode 90014** (seedless, for fully-encrypted files) and **John the Ripper jumbo** (`--format=electrum`).
+Extracts a `$electrum$` hash from a local Electron Cash wallet. Cracked with our custom hashcat module, the stock modes and John the Ripper jumbo (`--format=electrum`):
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `16600` | `$electrum$1*…` / `$electrum$2*…` | Standard keystores (old seed / bip32 xprv / imported WIF) — stock hashcat mode |
+| `90014` | `$electrum$6*<ephemeral pubkey>*<first 32 ct bytes>` | **Seedless**: fully-encrypted wallet file — 32 bytes decrypt to the start of the wallet JSON, before any key material (custom module) |
+| `21700` | `$electrum$4*<whole encrypted file>` | Fully-encrypted file, legacy stock format (`--stock` only) |
+| `21800` | `$electrum$5*<first 1024 ct bytes>` | Fully-encrypted file, legacy stock format (`--stock` only) |
 
 Electron Cash is the Bitcoin Cash fork of Electrum — the wallet crypto is identical, so the same modes apply.
 
@@ -50,12 +57,7 @@ Since there are no iterations, password candidates are cheap to test: a small ve
 
 5. The hash line(s) are saved to `electron-cash-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is also labeled with its `[Mode]`:
 
-   | Mode | Meaning |
-   | --- | --- |
-   | `16600` | Standard wallet (old / bip32 / imported) |
-   | `90014` | Fully-encrypted wallet file, seedless prefix (custom hashcat module) |
-   | `21700` | Fully-encrypted wallet file, legacy stock format, whole file (`--stock` only) |
-   | `21800` | Fully-encrypted wallet file, legacy stock format, first 1024 ct bytes (`--stock` only) |
+   The `[Mode]` label on each line matches the table above.
 
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 

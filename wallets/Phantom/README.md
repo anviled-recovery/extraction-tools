@@ -1,6 +1,12 @@
 # <img width="37" height="28" alt="phantom_wallet_03cd41d63d(2)" src="https://github.com/user-attachments/assets/c9fae2c4-727c-4837-908b-b984c603faeb" /> Phantom extractor
 
-Extracts the encrypted **master key** of a local Phantom wallet.
+Extracts the encrypted **master key** of a local Phantom wallet. Cracked with our custom hashcat modules:
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `90011` | `$phantom$4096$8$1$<salt>$<nonce>$<encrypted>` (base58) | **Seedless**: scrypt-era master-key wrapper |
+| `90012` | `$phantom$<salt>$<nonce>$<encrypted>` (base64) | **Seedless**: pbkdf2-era master-key wrapper |
+| `90013` | legacy direct format | Legacy (direct-encrypted) master-key wrapper |
 
 ## How Phantom protects your wallet
 

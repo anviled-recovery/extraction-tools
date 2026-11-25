@@ -1,6 +1,10 @@
 # <img width="28" height="28" alt="MetaMask_Fox svg" src="https://github.com/user-attachments/assets/8c950003-443e-407f-8114-530f5754067d" /> MetaMask extractor
 
-Extracts a `$metamask-short$` hash from the local MetaMask vault. Compatible with **hashcat mode 37240**.
+Extracts a `$metamask-short$` hash from the local MetaMask vault. Cracked with hashcat mode 37240:
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `37240` | `$metamask-short$<salt>$<iv>$<first 32 ct bytes>` (`+rounds=N` when custom) | **Seedless**: 32 bytes decrypt to the start of the vault JSON — no seed material |
 
 ## What it does
 

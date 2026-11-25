@@ -1,6 +1,10 @@
 # <img width="28" height="28" alt="Exodus_symbol(1)" src="https://github.com/user-attachments/assets/b30416ef-ad7a-4104-a4be-440b01dba585" />    Exodus extractor
 
-Extracts an `EXODUS:...` hash from a local Exodus wallet (`.seco` files). Compatible with **hashcat mode 28200** (`Exodus Desktop Wallet (scrypt)`).
+Extracts an `EXODUS:...` hash from a local Exodus wallet (`.seco` files). Cracked with the stock hashcat mode:
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `28200` | `EXODUS:<N>:<r>:<p>:<salt>:<iv>:<wrapped blob key>:<GCM tag>` | **Seedless**: only the wrapped blob key + its GCM tag — no seed material |
 
 ## How Exodus protects your wallet
 
@@ -42,11 +46,7 @@ The extractor emits only the **wrapped blob key + its GCM tag** (+ salt/params):
 4. **Auto**: the extractor lists every `.seco` file found on this machine. Pick one, or choose **All .seco files found**.
    **Manual**: a file-selection window opens — pick the `.seco` file (or a folder containing it).
 
-5. The hash line(s) are saved to `exodus-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`:
-
-   | Mode | Meaning |
-   | --- | --- |
-   | `28200` | Exodus wallet (scrypt), hashcat's stock mode |
+5. The hash line(s) are saved to `exodus-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`.
 
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../../inquiries/wallet-recovery.md) template.
 

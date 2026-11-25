@@ -1,6 +1,13 @@
 # <img width="28" height="28" alt="unnamed(1)" src="https://github.com/user-attachments/assets/82c028b1-7cee-4777-b10a-5f39c62f3790" /> Electrum extractor
 
-Extracts a `$electrum$` hash from a local Electrum wallet. Compatible with **hashcat mode 16600**, our **custom mode 90014** (seedless, for fully-encrypted files) and **John the Ripper jumbo** (`--format=electrum`).
+Extracts a `$electrum$` hash from a local Electrum wallet. Cracked with our custom hashcat module, the stock modes and John the Ripper jumbo (`--format=electrum`):
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `16600` | `$electrum$1*…` / `$electrum$2*…` | Standard keystores (old seed / bip32 xprv / imported WIF) — stock hashcat mode |
+| `90014` | `$electrum$6*<ephemeral pubkey>*<first 32 ct bytes>` | **Seedless**: fully-encrypted wallet file — 32 bytes decrypt to the start of the wallet JSON, before any key material (custom module) |
+| `21700` | `$electrum$4*<whole encrypted file>` | Fully-encrypted file, legacy stock format (`--stock` only) |
+| `21800` | `$electrum$5*<first 1024 ct bytes>` | Fully-encrypted file, legacy stock format (`--stock` only) |
 
 ## How Electrum protects your wallet
 
@@ -46,15 +53,7 @@ Since there are no iterations, password candidates are cheap to test: a small ve
 4. **Auto**: the extractor lists every Electrum wallet found on this machine. Pick one, or choose **All wallets found**.
    **Manual**: a file-selection window opens — pick the wallet file (or a folder containing wallet files).
 
-5. The hash line(s) are saved to `electrum-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is also labeled with its `[Mode]`:
-
-   | Mode | Meaning |
-   | --- | --- |
-   | `16600` | Standard wallet (1.x / bip32 / imported) |
-   | `90014` | Fully-encrypted wallet file (2.8+), seedless prefix (custom hashcat module) |
-   | `21700` | Fully-encrypted wallet file (2.8+), legacy stock format, whole file (`--stock` only) |
-   | `21800` | Fully-encrypted wallet file (2.8+), legacy stock format, first 1024 ct bytes (`--stock` only) |
-
+5. The hash line(s) are saved to `electrum-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]` matching the table above.
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting

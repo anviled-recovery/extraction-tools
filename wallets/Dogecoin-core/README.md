@@ -1,6 +1,10 @@
 # <img width="28" height="28" alt="dogecoin logo" src="https://raw.githubusercontent.com/dogecoin/dogecoin/master/src/qt/res/icons/dogecoin.png" /> Dogecoin Core extractor
 
-Extracts a `$bitcoin$` hash from a local Dogecoin Core `wallet.dat`. Compatible with **hashcat mode 11300** (`Bitcoin/Litecoin wallet.dat`).
+Extracts a `$bitcoin$` hash from a local Dogecoin Core `wallet.dat`. Cracked with the stock hashcat mode:
+
+| Mode | Format | Meaning |
+| --- | --- | --- |
+| `11300` | `$bitcoin$96$<48-byte wrapped master key>$16$<8-byte salt>$<iterations>$0$$0$` | **Seedless**: only the wrapped master key + salt + iteration count — no private keys |
 
 ## How Dogecoin Core protects your wallet
 
@@ -42,12 +46,7 @@ The extractor emits only the **wrapped master key (48 bytes) + its 8-byte salt +
 4. **Auto**: the extractor lists every `wallet.dat` found on this machine. Pick one, or choose **All wallets found**.
    **Manual**: a file-selection window opens — pick the `wallet.dat` file (or a folder containing one).
 
-5. The hash line(s) are saved to `dogecoin-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`:
-
-   | Mode | Meaning |
-   | --- | --- |
-   | `11300` | Bitcoin/Litecoin wallet (SHA-512 derivation), hashcat's stock mode |
-
+5. The hash line(s) are saved to `dogecoin-hash.txt` next to the script. In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file. Each hash is labeled with its `[Mode]`.
 6. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
 ## Troubleshooting
