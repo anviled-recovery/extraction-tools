@@ -14,7 +14,7 @@ passworder JSON-stringifies its input, so the plaintext always starts with the 1
 
 ## What it does
 
-- Finds Slush storage automatically (`chrome-extension_opcgpfmipidbgpenhmajoajpbobppdil_0.indexeddb.leveldb` under `IndexedDB/`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
+- Finds Slush storage automatically (`chrome-extension_opcgpfmipidbgpenhmajoajpbobppdil_0.indexeddb.leveldb` under `IndexedDB/`) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Emits one hash per vault record, labeled `[Mode] 90046`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -45,7 +45,7 @@ passworder JSON-stringifies its input, so the plaintext always starts with the 1
 
 ## Troubleshooting
 
-- **"No Slush installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Slush installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"no Slush vault records found"** — the wallet was never password-protected, or the profile is elsewhere (try Manual).
 
 ## Support flags

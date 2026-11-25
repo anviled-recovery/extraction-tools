@@ -16,7 +16,7 @@ Martian's website is gone and the project looks abandoned, but ~200K installs re
 
 ## What it does
 
-- Finds Martian storage automatically (`efbglgofoippbgcjepnhiblaibcnclgk` under `Local Extension Settings`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
+- Finds Martian storage automatically (`efbglgofoippbgcjepnhiblaibcnclgk` under `Local Extension Settings`) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Emits one hash per vault entry, labeled `[Mode] 90050`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -47,7 +47,7 @@ Martian's website is gone and the project looks abandoned, but ~200K installs re
 
 ## Troubleshooting
 
-- **"No Martian Wallet installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Martian Wallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"no Martian locked record found"** — the wallet was never password-protected, or the record is in a browser/profile the scan did not cover (try Manual).
 
 ## Support flags

@@ -19,7 +19,7 @@ The extractor reads `keyMetadata` when present and otherwise assumes 10000, emit
 
 ## What it does
 
-- Finds Rabby storage automatically: Chrome / Brave / Edge (`acmacodkjbdgmoleebolmdjonilkdbch`) under `Local Extension Settings`. Rabby's Firefox build is delisted and not supported.
+- Finds Rabby storage automatically (`acmacodkjbdgmoleebolmdjonilkdbch`) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.) under `Local Extension Settings`. Rabby's Firefox build is delisted and not supported.
 - One hash per profile, labeled `[Mode] 90025`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

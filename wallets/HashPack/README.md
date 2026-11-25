@@ -14,7 +14,7 @@ The plaintext JSON always starts with `{"wallets":[` — the fixed class field o
 
 ## What it does
 
-- Finds HashPack data automatically: scans browser profiles' shared `Local Storage/leveldb` for the `userData` record under the HashPack origin (`gjagmgiddbbciopjhllkdnddhcglnemk`). Firefox is not auto-detected — use Manual.
+- Finds HashPack data automatically: scans browser profiles' shared `Local Storage/leveldb` for the `userData` record under the HashPack origin (`gjagmgiddbbciopjhllkdnddhcglnemk`) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Emits one hash per vault, labeled `[Mode] 90047`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -45,7 +45,7 @@ The plaintext JSON always starts with `{"wallets":[` — the fixed class field o
 
 ## Troubleshooting
 
-- **"No HashPack installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No HashPack installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"no HashPack userData record found"** — the wallet was never password-protected, or the profile is in a location the scan did not cover (try Manual and pick the profile's `Local Storage/leveldb`).
 
 ## Support flags

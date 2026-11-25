@@ -19,7 +19,7 @@ The era-B plaintext is a keyring array (`[{"type":"hd",...}`), the era-A plainte
 
 ## What it does
 
-- Finds Binance storage automatically: Chrome / Brave / Edge / other Chromium browsers (both extension ids) — scans profile `Local Extension Settings` LevelDBs.
+- Finds Binance storage automatically (both extension ids) — scans profile `Local Extension Settings` LevelDBs; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Reads the `keyring-vault`, `new-vault` and `vault` records and emits one hash per distinct vault, labeled `[Mode] 90038`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

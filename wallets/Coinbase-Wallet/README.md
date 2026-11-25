@@ -19,7 +19,7 @@ The extractor reads `keyMetadata`-free records and labels legacy lines with a `r
 
 ## What it does
 
-- Finds Coinbase storage automatically: Chrome / Brave / Edge (`hnfanknocfeofbddgcijnmhnfnkdnaad`) — scans Chromium profile `Local Storage/leveldb` for `CBStore.plaintext:` records. Coinbase's Firefox build is delisted.
+- Finds Coinbase storage automatically (`hnfanknocfeofbddgcijnmhnfnkdnaad`) — scans the profile `Local Storage/leveldb` for `CBStore.plaintext:` records; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.). Coinbase's Firefox build is delisted.
 - Emits one hash per secret-bearing account (mnemonic and private_key), labeled `[Mode] 90031`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

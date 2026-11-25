@@ -18,7 +18,7 @@ No seed material in either line.
 
 ## What it does
 
-- Finds Bybit storage automatically: Chrome / Brave / Edge / other Chromium browsers (`pdliaogehgdbhbnmkklieghmmjkpigpa`) — scans profile `Local Extension Settings` LevelDBs.
+- Finds Bybit storage automatically (`pdliaogehgdbhbnmkklieghmmjkpigpa`) — scans profile `Local Extension Settings` LevelDBs; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Reads the `keyringState` record and emits the `booted` full-tag line and the `vault` sample, labeled `[Mode] 90039`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

@@ -14,7 +14,7 @@ The plaintext JSON starts with `{"0x` followed by the account address in lowerca
 
 ## What it does
 
-- Finds Petra storage automatically (`ejjladinnckdgjemekebdpeokbikhfci` under `Local Extension Settings`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
+- Finds Petra storage automatically (`ejjladinnckdgjemekebdpeokbikhfci` under `Local Extension Settings`) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Emits one hash per vault, labeled `[Mode] 90049`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -45,7 +45,7 @@ The plaintext JSON starts with `{"0x` followed by the account address in lowerca
 
 ## Troubleshooting
 
-- **"No Petra Wallet installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Petra Wallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"encryptedAccounts present but no salt record"** — the profile has only part of the vault (fresh install, never password-protected, or storage corruption); both records are required.
 
 ## Support flags

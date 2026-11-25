@@ -21,7 +21,7 @@ The plaintext is a MetaMask-style keyring array (`[{"type":"HD Key Tree",...}`) 
 
 ## What it does
 
-- Finds OKX storage automatically: Chrome / Brave / Edge / other Chromium browsers (`mcohilncbfahbmgdjkbpemcciiolgcge`) — scans profile `Local Extension Settings` LevelDBs. No Firefox build of OKX exists.
+- Finds OKX storage automatically (`mcohilncbfahbmgdjkbpemcciiolgcge`) — scans profile `Local Extension Settings` LevelDBs; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.). No Firefox build of OKX exists.
 - Reads the `KeyringController`, `backupKeyring` and legacy `data` records and emits one hash per distinct vault, labeled `[Mode] 90032`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

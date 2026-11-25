@@ -14,7 +14,7 @@ ChaCha20 is a stream cipher, so the first 16 ciphertext bytes (decrypting to the
 
 ## What it does
 
-- Finds Eternl storage automatically (`chrome-extension_kmhcihpebfmpgmihbkipmjlmmioameka_0.indexeddb.leveldb` under `IndexedDB/`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
+- Finds Eternl storage automatically (`chrome-extension_kmhcihpebfmpgmihbkipmjlmmioameka_0.indexeddb.leveldb` under `IndexedDB/`) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.). Eternl's Firefox build was delisted by Mozilla — use Manual if you have it.
 - Emits exactly one hash line per profile (the newest rootKey blob with the iteration count from its version tag), labeled `[Mode] 90045`. All Eternl accounts share the one vault password, so one account's hash is enough; LevelDB history of past password changes and re-imports is collapsed.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -45,7 +45,7 @@ ChaCha20 is a stream cipher, so the first 16 ciphertext bytes (decrypting to the
 
 ## Troubleshooting
 
-- **"No Eternl installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Eternl installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"no Eternl rootKey records found"** — the wallet was never password-protected, or the profile is elsewhere (try Manual). Very old (pre-2023, CCVault-era) vaults use a different format — contact us.
 
 ## Support flags

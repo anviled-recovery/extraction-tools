@@ -14,7 +14,7 @@ We deliberately do **not** use the MAC: it would require the full encrypted phra
 
 ## What it does
 
-- Finds Ctrl/XDEFI storage automatically (`hmeobnfnfcmdkdcmlblgagmfpfboieaf` under `Local Extension Settings` — the extension id survived the rebrand) in Chrome-family browsers. Firefox's layout is not auto-detected — use Manual.
+- Finds Ctrl/XDEFI storage automatically (`hmeobnfnfcmdkdcmlblgagmfpfboieaf` under `Local Extension Settings` — the extension id survived the rebrand) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Emits one hash line per keystore, labeled `[Mode] 90057`. Keystores are hunted through the whole `persist:root` state, however deeply nested.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -45,7 +45,7 @@ We deliberately do **not** use the MAC: it would require the full encrypted phra
 
 ## Troubleshooting
 
-- **"No Ctrl Wallet installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Ctrl Wallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"no Ctrl/XDEFI keystore found"** — the wallet was never set up on this profile, or the profile is elsewhere (try Manual). If the extension was already uninstalled but its profile folder remains, point Manual at the `Local Extension Settings/hmeobnfnfcmdkdcmlblgagmfpfboieaf` directory directly.
 
 ## Support flags

@@ -21,7 +21,7 @@ The `vault` plaintext is a MetaMask-style keyring array (`[{"type":"HD Key Tree"
 
 ## What it does
 
-- Finds UniSat storage automatically: Chrome / Brave / Edge / other Chromium browsers (`ppbibelpcjmhbdihakflkdcoccbgbkpo`) — scans profile `Local Extension Settings` LevelDBs.
+- Finds UniSat storage automatically (`ppbibelpcjmhbdihakflkdcoccbgbkpo`) — scans profile `Local Extension Settings` LevelDBs; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Reads the `keyringState` record and emits one hash per usable blob: the era-A `booted` flag (full-tag line) and the `vault` sample, labeled `[Mode] 90033`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

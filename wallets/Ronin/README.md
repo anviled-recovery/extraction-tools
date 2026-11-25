@@ -17,7 +17,7 @@ Version 2.x migrates 1.x on first unlock, but stale LevelDB entries keep the old
 
 ## What it does
 
-- Finds Ronin extension storage automatically: Chrome / Brave (`fnjhmkhhmkbjkkabndcnnogagogbneec`) and Microsoft Edge (`kjmoohlgokccodicjjfebfomlbljgfhk`) under `Local Extension Settings`, plus Firefox's `storage.js` (`browser-extension-data/ronin-wallet@axieinfinity.com`).
+- Finds Ronin extension storage automatically — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.) under `Local Extension Settings`, plus Firefox's `storage.js` (`browser-extension-data/ronin-wallet@axieinfinity.com`).
 - Emits one hash per vault found (1.x and 2.x records can yield one line each), labeled `[Mode] 90024`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

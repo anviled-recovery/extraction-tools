@@ -1,6 +1,6 @@
 # <img width="28" height="28" alt="6776d05ba9f535f7a790b370_Backpack(1)" src="https://github.com/user-attachments/assets/36213f06-0ed6-4ec7-b863-bfd42652a05f" /> Backpack extractor
 
-Extracts a hash from a local Backpack wallet (browser extension storage: `Local Extension Settings\aflkmfhebedbjioipglgcbcmnbpgliof` in Chrome, Brave, Edge or any Chromium browser). Two output shapes, both cracked with our custom hashcat module:
+Extracts a hash from a local Backpack wallet (browser extension storage: `Local Extension Settings\aflkmfhebedbjioipglgcbcmnbpgliof` in any Chromium-based browser). Two output shapes, both cracked with our custom hashcat module:
 
 | Mode | Shape | Meaning |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ The vault JSON (accounts, mnemonics, keys) is sealed with **NaCl secretbox (XSal
 
 ## What it does
 
-- Finds Backpack extension storage automatically in every detected Chromium profile (Windows, macOS, Linux).
+- Finds Backpack extension storage automatically — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.). Windows, macOS, Linux.
 - Interactive menu: no command-line knowledge needed.
 - Reads wallet files **read-only** and never modifies them. Works fully offline and transmits nothing.
 

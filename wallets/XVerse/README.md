@@ -26,7 +26,7 @@ Wallets from the legacy era A (v0.6 - v0.21) were migrated to era B on their fir
 
 ## What it does
 
-- Finds Xverse storage automatically: Chrome / Brave / Edge / other Chromium browsers (`idnnbdplmphpflfnlkomgpfbpcgelopg`) — scans profile `Local Extension Settings` LevelDBs.
+- Finds Xverse storage automatically (`idnnbdplmphpflfnlkomgpfbpcgelopg`) — scans profile `Local Extension Settings` LevelDBs; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Reads the era-B and era-C records and emits one hash per vault, labeled `[Mode] 90036`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

@@ -22,7 +22,7 @@ The extractor reads the **`artifact`** record — it encrypts `sha256(sha256(mne
 
 ## What it does
 
-- Finds Atomic storage automatically: Chrome / Brave / Edge / other Chromium browsers (`gjnckgkfmgmibbkoficdidcljeaaaheg`) — scans profile `Local Extension Settings` LevelDBs.
+- Finds Atomic storage automatically (`gjnckgkfmgmibbkoficdidcljeaaaheg`) — scans profile `Local Extension Settings` LevelDBs; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Reads the `artifact` record and emits one hash per distinct vault, labeled `[Mode] 90035`, split into v1/v2 files.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

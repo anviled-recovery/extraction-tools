@@ -22,7 +22,7 @@ The cipher is AES-256-CBC everywhere; the plaintext is a mnemonic, a hex private
 
 ## What it does
 
-- Finds Bitget storage automatically: Chrome / Brave / Edge / other Chromium browsers (`jiidiaalihmmhddjgbnbgdfflelocpak`) — scans profile `Local Extension Settings` LevelDBs.
+- Finds Bitget storage automatically (`jiidiaalihmmhddjgbnbgdfflelocpak`) — scans profile `Local Extension Settings` LevelDBs; works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
 - Reads the `app` and `accounts` records and emits one hash per password-protected token, labeled `[Mode] 90041` with its era in the `[Hash]` prefix (`$bitget$1$` / `$2$` / `$3$`).
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
