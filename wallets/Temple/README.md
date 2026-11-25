@@ -4,7 +4,7 @@ Extracts a hash from the Temple browser extension (Tezos). Cracked with our cust
 
 | Mode | Format | Meaning |
 | --- | --- | --- |
-| `90048` | `$temple$<era>$<rounds>$<salt>$<iv>$<first 32 ct bytes>` | **Seedless by nature**: the encrypted record is a random bip39 **canary**, not any account's seed |
+| `90048` | `$temple$<era>$<rounds>$<salt>$<iv>$<first 32 ct bytes>` | **Seedless**: the encrypted record is a random bip39 **canary**, not any account's seed |
 
 ## How Temple protects your wallet
 
