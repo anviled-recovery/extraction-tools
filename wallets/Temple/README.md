@@ -19,9 +19,9 @@ Only the canary record is extracted; the real per-account seeds elsewhere in sto
 
 ## What it does
 
-- Finds Temple storage automatically (`ookjlbkiijinhpmnjffcofjonbfbgaoc` under `Local Extension Settings`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile). Finds Temple storage automatically (`ookjlbkiijinhpmnjffcofjonbfbgaoc` under `Local Extension Settings`, or the extension's IndexedDB inside the Firefox profile).
 - Emits one hash per `vault_check` found, labeled `[Mode] 90048`.
-- Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
+- Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the storage files first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 
 ## Requirements
@@ -50,7 +50,7 @@ Only the canary record is extracted; the real per-account seeds elsewhere in sto
 
 ## Troubleshooting
 
-- **"No Temple Wallet installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Temple Wallet installations detected"** — the extension must have been used on this machine. Portable browser installs are not auto-detected — run again and choose **Manual**.
 - **"no Temple vault_check record found"** — the wallet was never set up with a password, or the record is in a browser/profile the scan did not cover (try Manual).
 
 ## Support flags

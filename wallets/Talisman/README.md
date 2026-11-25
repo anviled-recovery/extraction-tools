@@ -25,9 +25,9 @@ Migrated wallets keep **both** generations in storage (legacy data is never dele
 
 ## What it does
 
-- Finds Talisman storage automatically (`fijngjgcjhjmmpcmkeiomlglpeiijkld` under `Local Extension Settings`) in Chrome-family browsers. Firefox's layout is not auto-detected — use Manual.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile). Finds Talisman storage automatically (`fijngjgcjhjmmpcmkeiomlglpeiijkld` under `Local Extension Settings`, or the extension's IndexedDB inside the Firefox profile).
 - Emits the T2 verifier line when present, the T1 auth-check line when present, and one line per pkcs8 account, labeled `[Mode] 90052`–`90056`, `90053` or `90043`.
-- Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
+- Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the storage files first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 
 ## Requirements
@@ -56,7 +56,7 @@ Migrated wallets keep **both** generations in storage (legacy data is never dele
 
 ## Troubleshooting
 
-- **"No Talisman installations detected"** — the extension must have been used on this machine. Portable browsers and Firefox are not auto-detected — run again and choose **Manual**.
+- **"No Talisman installations detected"** — the extension must have been used on this machine. Portable browser installs are not auto-detected — run again and choose **Manual**.
 - **"no Talisman keyring record found"** — the wallet may be empty or never set up, or the profile is elsewhere (try Manual). If only a legacy (pre-2025-04) vault is present, the T1 auth-check and pkcs8 lines are emitted instead.
 - **"keyring: passwordCheck is null"** — the wallet has no password set; there is nothing to crack.
 - **"N pkcs8 account(s) found but the 'password' record is missing"** — rare storage corruption; contact us — we will guide you through a manual extraction.
