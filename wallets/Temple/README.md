@@ -19,7 +19,7 @@ Only the canary record is extracted; the real per-account seeds elsewhere in sto
 
 ## What it does
 
-- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile). Finds Temple storage automatically (`ookjlbkiijinhpmnjffcofjonbfbgaoc` under `Local Extension Settings`, or the extension's IndexedDB inside the Firefox profile).
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. Finds Temple storage automatically (`ookjlbkiijinhpmnjffcofjonbfbgaoc` under `Local Extension Settings`). Temple's Firefox build is currently delisted from addons.mozilla.org — but if you have it installed from before, the extractor reads its storage too (the extension's IndexedDB inside the Firefox profile).
 - Emits one hash per `vault_check` found, labeled `[Mode] 90048`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the storage files first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

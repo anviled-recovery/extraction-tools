@@ -16,8 +16,8 @@ The password witness needs no MAC: a wrong key essentially never decrypts the fi
 
 ## What it does
 
-- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
-- Finds SafePal storage automatically: the extension (`lgmpcpglpngdoalbgeoldeajfclnhafa`) under `Local Extension Settings` in Chromium profiles, and the extension's IndexedDB (`storage\default\moz-extension+++*\idb` inside the Firefox profile) in Firefox.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.
+- Finds SafePal storage automatically: the extension (`lgmpcpglpngdoalbgeoldeajfclnhafa`) under `Local Extension Settings` in Chromium profiles. SafePal has no official Firefox build on addons.mozilla.org today (only a placeholder listing) — but if you have an older Firefox install, the extractor reads its storage too (`storage\default\moz-extension+++*\idb` inside the Firefox profile).
 - One hash per profile, labeled `[Mode] 90030`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
