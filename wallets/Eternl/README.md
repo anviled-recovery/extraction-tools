@@ -15,7 +15,7 @@ ChaCha20 is a stream cipher, so the first 16 ciphertext bytes (decrypting to the
 ## What it does
 
 - Finds Eternl storage automatically (`chrome-extension_kmhcihpebfmpgmihbkipmjlmmioameka_0.indexeddb.leveldb` under `IndexedDB/`) in Chrome-family browsers. Firefox is not auto-detected — use Manual.
-- Emits two hash lines (iteration variants) per wallet, labeled `[Mode] 90045`. Only the **newest** rootKey version per wallet (by xpub) is emitted — LevelDB history of past password changes and re-imports is collapsed, so you get one hash pair per wallet, not per edit.
+- Emits one hash line pair per profile (two iteration variants of the newest rootKey blob), labeled `[Mode] 90045`. All Eternl accounts share the one vault password, so one account's hash is enough; LevelDB history of past password changes and re-imports is collapsed.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 

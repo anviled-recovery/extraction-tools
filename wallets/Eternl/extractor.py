@@ -138,11 +138,12 @@ def scan_dir(db_dir):
     browser's file locks cannot break the read.
 
     LevelDB keeps HISTORY: password changes and re-imports leave older
-    rootKey versions behind. One wallet = one xpub, so records are
-    grouped by xpub and only the NEWEST blob (later files overwrite
-    earlier ones: .ldb ascending, then .log) is emitted per wallet."""
+    rootKey versions behind. All accounts share the one vault password,
+    so only the NEWEST blob overall (later files overwrite earlier ones:
+    .ldb ascending, then .log) is emitted — one hash pair per profile."""
     latest = {}  # identity -> blob bytes (newest wins)
-    order = []   # first-seen identity order, for stable output
+    freshest = None  # (write_counter, identity) — newest blob overall
+    counter = 0
     notes = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
@@ -155,23 +156,22 @@ def scan_dir(db_dir):
                 if blob is None:
                     continue
                 identity = xpub or key or blob
-                if identity not in latest:
-                    order.append(identity)
+                counter += 1
                 latest[identity] = blob
+                freshest = (counter, identity)
 
     entries = []
-    seen = set()
-    for identity in order:
+    if freshest is not None:
+        identity = freshest[1]
         blob = latest[identity]
         salt, nonce, ct16 = blob[:32], blob[32:44], blob[60:76]
         label = "rootKey"
         if isinstance(identity, str) and identity.startswith("xpub1"):
-            label = "rootKey " + identity[:16] + "…"
+            label = "rootKey " + identity[:16] + "… (newest of %d)" % len(latest)
+        else:
+            label = "rootKey (newest of %d)" % len(latest)
         for h in (format_hash(ROUNDS_V2, salt, nonce, ct16),
                   format_hash(ROUNDS_V1, salt, nonce, ct16)):
-            if h in seen:
-                continue
-            seen.add(h)
             entries.append({"hash": h, "mode": MODE_ETERNL,
                             "where": label})
 
@@ -1011,8 +1011,8 @@ def self_test():
     got = sorted(e["hash"] for e in res["hashes"])
     assert got == sorted(hs), res
 
-    # --- 4. LevelDB history: two versions of the SAME xpub -> newest only;
-    #        a second xpub is a different wallet -> emitted too
+    # --- 4. LevelDB history: several wallets/versions -> only the NEWEST
+    #        blob overall is emitted (all accounts share the vault password)
     old_blob = (b"\xee" * 32 + b"\xdd" * 12 + b"\x00" * 16 + b"\xcc" * 16
                 + b"\x22" * 145).hex()
     old_rec = (b'\x01\x53\x07rootKey\x53\x03pub'
@@ -1027,22 +1027,14 @@ def self_test():
         _write_log(os.path.join(db, "000003.log"), [
             (b"idb-key:list:1", old_rec),   # older version first
             (b"idb-key:list:2", other_rec), # different wallet
-            (b"idb-key:list:1", rec),       # newest version of wallet 1
+            (b"idb-key:list:1", rec),       # newest record overall
         ])
         res = scan_dir(db)
     hashes = [e["hash"] for e in res["hashes"]]
-    # newest blob of wallet 1 = ST_PRV_HEX -> both variant lines present...
-    assert format_hash(210012, blob[:32], blob[32:44], blob[60:76]) in hashes
-    assert format_hash(19162, blob[:32], blob[32:44], blob[60:76]) in hashes
-    # ...and wallet 1's OLD blob appears only as wallet 2's lines
-    ob = bytes.fromhex(old_blob)
-    stale = {format_hash(210012, ob[:32], ob[32:44], ob[60:76]),
-             format_hash(19162, ob[:32], ob[32:44], ob[60:76])}
-    labels = {e["hash"]: e["where"] for e in res["hashes"]}
-    for h in stale:
-        assert h in labels, res
-        assert labels[h].startswith("rootKey xpub1zzzz"), labels[h]
-    assert len(hashes) == 4, res  # 2 wallets x 2 variants, nothing stale
+    assert hashes == [format_hash(210012, blob[:32], blob[32:44], blob[60:76]),
+                      format_hash(19162, blob[:32], blob[32:44], blob[60:76])], res
+    assert res["hashes"][0]["where"].startswith("rootKey xpub1qqqq"), res
+    assert "newest of 2" in res["hashes"][0]["where"], res
 
     # --- 5. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
