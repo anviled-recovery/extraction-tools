@@ -19,7 +19,8 @@ The hash contains only the salt, nonce and a 48-byte verification fragment. Our 
 
 ## What it does
 
-- Finds Solflare extension storage automatically in every detected Chromium profile (Windows, macOS, Linux).
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
+- Finds Solflare extension storage automatically in every detected Chromium profile (`Local Extension Settings\bhhhlbepdkbapadjdnnojkbgioiodbic`) and in every Firefox profile that has the extension (Windows, macOS, Linux).
 - Handles **all eras**: old base64 records, ancient base58-encoded records, and the current plain-password scheme.
 - When the stored **`solflarexpass` recovery key** is present, the extractor unlocks the vault **on the spot and shows your seed phrase** — no cracking needed.
 - Interactive menu: no command-line knowledge needed.
@@ -53,7 +54,7 @@ The hash contains only the salt, nonce and a 48-byte verification fragment. Our 
 ## Troubleshooting
 
 - **"No Solflare installations detected"** — the Solflare extension must have been used on this machine. If the browser profile lives in an unusual place, run again and choose **Manual**.
-- **"no password-protected Solflare vault found"** — that profile has no vault stored (wallet never set up or already removed).
+- **"no password-protected Solflare vault found"** — that profile has no vault stored (wallet never set up or already removed). The same wording appears for a Firefox profile whose records hold no vault.
 - **A stored recovery key (xpass) was found** — the extractor unlocks the vault on the spot and **shows your seed phrase directly on the screen**. Write it down and keep it safe.
 - **The browser was running** — close it completely and run the extractor again; a locked database can hide the vault.
 

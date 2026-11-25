@@ -21,7 +21,8 @@ The desktop app does not keep the seed under your password at all (secrets live 
 
 ## What it does
 
-- Finds TON Keeper storage automatically: Chrome / Brave / Edge / other Chromium browsers (`omaabbefbmiijedngplfjmnooppbclkk`) — scans profile `Local Extension Settings` LevelDBs.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
+- Finds TON Keeper storage automatically: the extension (`omaabbefbmiijedngplfjmnooppbclkk`) under `Local Extension Settings` in Chromium profiles, and the extension's IndexedDB inside each Firefox profile.
 - Reads the `accounts` record and emits one hash per password-protected account, labeled `[Mode] 90034` (v1 and v2 eras are both understood).
 - Also scans the desktop app's settings and emits the unlock-password hash, labeled `[Mode] 1400`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
@@ -47,7 +48,7 @@ The desktop app does not keep the seed under your password at all (secrets live 
      Manual
    ```
 
-3. **Auto**: the extractor lists the detected profiles. **Manual**: a folder-selection window opens — pick the extension storage directory (`Local Extension Settings\omaabbefbmiijedngplfjmnooppbclkk`).
+3. **Auto**: the extractor lists the detected profiles. **Manual**: a folder-selection window opens — pick the extension storage directory (`Local Extension Settings\omaabbefbmiijedngplfjmnooppbclkk`) or a Firefox profile folder.
 4. The hash line(s) are saved to `tonkeeper-hash.txt` next to the script and labeled with their `[Mode]` (`90034` or `1400`). In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file.
 5. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
@@ -56,6 +57,7 @@ The desktop app does not keep the seed under your password at all (secrets live 
 - **"No TON Keeper installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"could not copy … — close the browser and run again"** — the browser is holding LevelDB files open. Close it and retry.
 - **"no TON Keeper vault records found"** — the profile has no password-protected account (TON Keeper was never set up there, or all accounts are watch-only / hardware).
+- **"TON Keeper records found but no password-protected account"** — the Firefox profile has the extension's `accounts` record but no account with an encrypted secret (watch-only / hardware accounts only).
 - **"no passwordHash found"** — the desktop app settings exist, but no unlock password was ever set in them.
 
 ## Support flags

@@ -20,8 +20,9 @@ The extractor scans the extension's `Local Extension Settings` LevelDB (eras A/B
 
 ## What it does
 
-- Finds MyTonWallet/Gram Wallet storage automatically: Chrome / Brave / Edge / other Chromium browsers.
-- Reads the `accounts` record (eras A/B) and the enclave IndexedDB records (era C), emitting one hash per vault, labeled `[Mode] 90040`.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
+- Finds MyTonWallet/Gram Wallet storage automatically: the extension under `Local Extension Settings` in Chromium profiles, and the extension's IndexedDB inside each Firefox profile.
+- Reads the `accounts` record (eras A/B) and the enclave IndexedDB records (era C, Chromium profiles), emitting one hash per vault, labeled `[Mode] 90040`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folders first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 
@@ -45,7 +46,7 @@ The extractor scans the extension's `Local Extension Settings` LevelDB (eras A/B
      Manual
    ```
 
-3. **Auto**: the extractor lists the detected profiles. **Manual**: a folder-selection window opens — pick the extension storage directory (`Local Extension Settings\<extension id>`).
+3. **Auto**: the extractor lists the detected profiles. **Manual**: a folder-selection window opens — pick the extension storage directory (`Local Extension Settings\<extension id>`) or a Firefox profile folder.
 4. The hash line(s) are saved to `tonwallet-hash.txt` next to the script and labeled with their `[Mode]` (`90040`). In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file.
 5. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
@@ -54,6 +55,7 @@ The extractor scans the extension's `Local Extension Settings` LevelDB (eras A/B
 - **"No MyTonWallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"could not copy … — close the browser and run again"** — the browser is holding LevelDB files open. Close it and retry.
 - **"no MyTonWallet vault records found"** — the profile has no vault (the wallet was never set up there, or it was reset).
+- **"MyTonWallet records found but no encrypted mnemonic"** — the Firefox profile has the extension's `accounts` record but no password-encrypted mnemonic in it. Note: in Firefox only the `accounts` record (eras A/B) is read — the era C enclave store is Chromium-only.
 - **"verifierSalt found but no PasscodeAuth:verifier"** (or vice versa) — the enclave store is incomplete; close the browser fully and run again so the latest records are flushed.
 
 ## Support flags

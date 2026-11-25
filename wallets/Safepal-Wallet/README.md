@@ -16,7 +16,8 @@ The password witness needs no MAC: a wrong key essentially never decrypts the fi
 
 ## What it does
 
-- Finds SafePal storage automatically: Chrome / Brave / Edge (`lgmpcpglpngdoalbgeoldeajfclnhafa`) under `Local Extension Settings`. SafePal has no official Firefox build.
+- Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
+- Finds SafePal storage automatically: the extension (`lgmpcpglpngdoalbgeoldeajfclnhafa`) under `Local Extension Settings` in Chromium profiles, and the extension's IndexedDB (`storage\default\moz-extension+++*\idb` inside the Firefox profile) in Firefox.
 - One hash per profile, labeled `[Mode] 90030`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -41,7 +42,7 @@ The password witness needs no MAC: a wrong key essentially never decrypts the fi
      Manual
    ```
 
-3. **Auto**: the extractor lists the detected storage locations. **Manual**: a folder-selection window opens — pick the extension storage directory.
+3. **Auto**: the extractor lists the detected storage locations. **Manual**: a folder-selection window opens — pick the extension storage directory (or a Firefox profile folder).
 4. The hash line(s) are saved to `safepal-hash.txt` next to the script and labeled with their `[Mode]` (`90030`). In the terminal a hash is printed when it fits in up to three lines - longer ones are copied from the saved file.
 5. Copy the hash line into the **Hash:** field of the [wallet recovery inquiry](../../inquiries/wallet-recovery.md) template.
 
@@ -50,6 +51,7 @@ The password witness needs no MAC: a wrong key essentially never decrypts the fi
 - **"No SafePal Wallet installations detected"** — the extension must have been used on this machine. Portable browsers are not auto-detected — run again and choose **Manual**.
 - **"could not copy … — close the browser and run again"** — the browser is holding LevelDB files open. Close it and retry.
 - **"no SafePal vault records found"** — the profile has no `keyringState` record (the wallet was never set up there).
+- **"SafePal records found but no crackable vault blob"** — the Firefox profile has the extension's records but no `booted`/`vault` blob (the wallet may be empty or never set up).
 
 ## Support flags
 

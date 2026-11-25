@@ -14,6 +14,9 @@ Hash grammar (stock-37240 shaped, our module carries the SafePal prefix):
 
     $safepal-short$<salt b64 32B>$<iv b64 16B>$<first 32 data bytes b64>
 
+Firefox is supported too: there chrome.storage.local lives in the
+extension's IndexedDB (sqlite) inside the Firefox profile.
+
 The line carries only salt + iv + a 32-byte ciphertext sample; the rest
 of the vault never leaves the machine.
 """
@@ -26,6 +29,7 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -274,6 +278,12 @@ def find_stores():
                             stack.append((entry.path, depth + 1))
             except OSError:
                 continue
+    for profile in _firefox_profiles_with_records():
+        if profile not in seen:
+            seen.add(profile)
+            found.append({"path": profile,
+                          "where": "Firefox, %s" % os.path.basename(profile),
+                          "firefox": True})
     return sorted(found, key=lambda s: s["path"])
 
 
@@ -496,6 +506,186 @@ def leveldb_payloads(db_dir):
             for record in log_record_payloads(os.path.join(db_dir, name)):
                 for key, value in writebatch_items(record):
                     yield key, value
+
+
+# ---------------------------------------------------------------- firefox idb
+# Canonical Firefox chrome.storage.local reader (validated against a live
+# Firefox 145 profile): Firefox stores chrome.storage.local as an IndexedDB
+# database (SQLite) per extension:
+#   <profile>/storage/default/moz-extension+++<internal-uuid>/idb/<db>.sqlite
+# object_data rows: key = 0x30 marker + (each byte of the key name +1),
+# data = structured-clone blob with the value (JSON) in plaintext after a
+# ~30-byte header. The store is named "store" (ExtensionStorageIDB backend).
+
+FF_WANTED_KEYS = {"keyringState"}
+
+
+def _decode_idb_key(raw):
+    """Firefox IDB string-key encoding: 0x30 marker, then each key byte +1."""
+    if isinstance(raw, str):
+        return raw
+    raw = bytes(raw)
+    if raw[:1] == b"0":
+        try:
+            return bytes((b - 1) & 0xff for b in raw[1:]).decode("utf-8")
+        except (UnicodeDecodeError, ValueError):
+            return None
+    return None
+
+
+def extract_json_value(blob):
+    """structured-clone blob -> the embedded JSON value (object/list/
+    string), or None. Scans for the first position where a JSON value
+    parses; the ~30-byte header and the terminator trailer are skipped
+    by construction."""
+    blob = bytes(blob)
+    for i in range(len(blob)):
+        c = blob[i]
+        if c not in (0x7b, 0x5b, 0x22):  # { [ "
+            continue
+        try:
+            obj, _end = json.JSONDecoder().raw_decode(
+                blob[i:].decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        return obj
+    return None
+
+
+def _read_idb_dir(db_dir):
+    """(key, json_value) pairs from one idb directory holding
+    <name>.sqlite[/-shm/-wal]."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return
+    main = None
+    for n in names:
+        if n.endswith(".sqlite"):
+            main = n
+            break
+    if main is None:
+        return
+    src = os.path.join(db_dir, main)
+    with tempfile.TemporaryDirectory() as tmp:
+        # copy sqlite + wal + shm so a running browser's lock/WAL is no issue
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                shutil.copy2(src + suffix, os.path.join(tmp, main + suffix))
+            except OSError:
+                pass
+        path = os.path.join(tmp, main)
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % path.replace("\\", "/"),
+                                  uri=True)
+        except sqlite3.Error:
+            return
+        try:
+            cur = con.cursor()
+            stores = [r[0] for r in cur.execute(
+                "SELECT name FROM object_store")]
+            if "store" not in stores:
+                return
+            for raw_key, data in cur.execute("SELECT key, data FROM object_data"):
+                key = _decode_idb_key(raw_key)
+                if key is None:
+                    continue
+                yield key, data
+        except sqlite3.Error:
+            return
+        finally:
+            con.close()
+
+
+def firefox_profile_dirs():
+    """Existing Firefox profile directories on this machine."""
+    system = platform.system()
+    home = os.path.expanduser("~")
+    if system == "Windows":
+        root = os.path.join(os.environ.get(
+            "APPDATA", os.path.join(home, "AppData", "Roaming")),
+            "Mozilla", "Firefox", "Profiles")
+    elif system == "Darwin":
+        root = os.path.join(home, "Library", "Application Support",
+                            "Firefox", "Profiles")
+    else:
+        root = os.path.join(home, ".mozilla", "firefox")
+    out = []
+    try:
+        for entry in os.scandir(root):
+            if entry.is_dir(follow_symlinks=False):
+                out.append(entry.path)
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def firefox_storage_records(wanted_keys):
+    """Yield (key, data_blob) for every chrome.storage.local record whose
+    decoded key is in wanted_keys, across all Firefox profiles and all
+    extension idb databases. wanted_keys: set of exact key names, or
+    a callable(key) -> bool."""
+    for profile in firefox_profile_dirs():
+        default = os.path.join(profile, "storage", "default")
+        try:
+            origins = [e.path for e in os.scandir(default)
+                       if e.is_dir(follow_symlinks=False)
+                       and e.name.startswith("moz-extension+++")]
+        except OSError:
+            continue
+        for origin in origins:
+            idb = os.path.join(origin, "idb")
+            for key, data in _read_idb_dir(idb):
+                ok = wanted_keys(key) if callable(wanted_keys) \
+                    else key in wanted_keys
+                if ok:
+                    yield profile, key, data
+
+
+def _firefox_entries(key, obj, profile):
+    """One Firefox chrome.storage record -> hash entries (SafePal)."""
+    if obj is None or key != "keyringState":
+        return []
+    parsed = parse_keyring_state_record(
+        obj if isinstance(obj, str) else json.dumps(obj))
+    if parsed is None:
+        return []
+    blob, rounds = parsed
+    h = format_hash(blob["salt"], blob["iv"], blob["data_bytes"], rounds)
+    return [{"hash": h, "mode": MODE,
+             "where": "Firefox, %s" % os.path.basename(profile)}]
+
+
+def scan_firefox(profile):
+    """Firefox profile -> entries from its extension IndexedDB storage."""
+    entries = []
+    seen = set()
+    matched = False
+    for p, key, data in firefox_storage_records(FF_WANTED_KEYS):
+        if p != profile:
+            continue
+        matched = True
+        for e in _firefox_entries(key, extract_json_value(data), profile):
+            if e["hash"] in seen:
+                continue
+            seen.add(e["hash"])
+            entries.append(e)
+    note = None
+    if matched and not entries:
+        note = ("%s: SafePal records found but no crackable vault blob "
+                "(the wallet may be empty or never set up)" % profile)
+    return {"hashes": entries, "note": note}
+
+
+def _firefox_profiles_with_records():
+    """Firefox profiles that hold any of our chrome.storage records."""
+    profiles = []
+    seen = set()
+    for profile, _key, _data in firefox_storage_records(FF_WANTED_KEYS):
+        if profile not in seen:
+            seen.add(profile)
+            profiles.append(profile)
+    return profiles
 
 
 # ---------------------------------------------------------------- interaction
@@ -928,6 +1118,36 @@ def _key(name):
     return b"_" + b"lgmpcpglpngdoalbgeoldeajfclnhafa" + b"\x00\x01" + name
 
 
+# Synthetic Firefox IndexedDB fixture (self-test only): the 40-byte
+# structured-clone header from a live Firefox profile sample + the record
+# JSON + the terminator trailer.
+_FF_IDB_HEADER = bytes.fromhex(
+    "f021040300010104f1ff0106540800ff"
+    "ff050000800400ffff7661756c740000"
+    "00b9100910f4c710")
+_FF_IDB_TAIL = b"\x00" * 8 + b"\x13\x00\xff\xff"
+
+
+def _write_ff_idb_fixture(db_path, keyname, record_obj):
+    """A synthetic Firefox chrome.storage.local IndexedDB database with a
+    single record (self-test only)."""
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("CREATE TABLE object_store (id INTEGER PRIMARY KEY, "
+                    "name TEXT)")
+        con.execute("CREATE TABLE object_data (key BLOB PRIMARY KEY, "
+                    "data BLOB)")
+        con.execute("INSERT INTO object_store (id, name) VALUES (1, 'store')")
+        key = b"0" + bytes((b + 1) & 0xff for b in keyname.encode("utf-8"))
+        blob = (_FF_IDB_HEADER + json.dumps(record_obj).encode("utf-8")
+                + _FF_IDB_TAIL)
+        con.execute("INSERT INTO object_data (key, data) VALUES (?, ?)",
+                    (key, blob))
+        con.commit()
+    finally:
+        con.close()
+
+
 
 # ---------------------------------------------------------------- fixtures
 
@@ -1025,6 +1245,23 @@ def self_test():
         res = scan_dir(td)
     assert res["hashes"] == [] and res["note"], res
 
+    # --- 5. Firefox path: synthetic IndexedDB sqlite -> same GPU-verified line
+    with tempfile.TemporaryDirectory() as td:
+        idb = os.path.join(
+            td, "profile", "storage", "default",
+            "moz-extension+++00000000-0000-0000-0000-000000000000", "idb")
+        os.makedirs(idb)
+        _write_ff_idb_fixture(os.path.join(idb, "storage.sqlite"),
+                              "keyringState", {"vault": blob_a_inner})
+        rows = list(_read_idb_dir(idb))
+    assert len(rows) == 1 and rows[0][0] == "keyringState", rows
+    ff_entries = _firefox_entries(rows[0][0], extract_json_value(rows[0][1]),
+                                  os.path.join(td, "profile"))
+    assert len(ff_entries) == 1 and ff_entries[0]["hash"] == ST_LINE_A, \
+        ff_entries
+    assert ff_entries[0]["mode"] == MODE
+    assert ff_entries[0]["where"].startswith("Firefox, "), ff_entries
+
     print("self-test OK")
 
 
@@ -1032,6 +1269,9 @@ def self_test():
 
 def _targets_from_path(path):
     if os.path.isdir(path):
+        if os.path.isdir(os.path.join(path, "storage", "default")):
+            return [{"path": path, "where": "Firefox, %s"
+                     % os.path.basename(path), "firefox": True}]
         return [{"path": path, "where": "SafePal"}]
     return None
 
@@ -1110,7 +1350,8 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_dir(t["path"])
+            result = scan_firefox(t["path"]) if t.get("firefox") \
+                else scan_dir(t["path"])
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
