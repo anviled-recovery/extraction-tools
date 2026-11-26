@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="nami_logo" src="https://avatars.githubusercontent.com/u/76259810?v=4" /> Nami extractor
+# <img width="28" height="28" alt="6323b6962af97418d3ca663f_public(1)" src="https://github.com/user-attachments/assets/2b0e9078-315b-479f-9785-52f9ffb17a3d" /> Nami extractor
 
 Extracts hashes from the Nami browser extension (Cardano). Cracked with our custom hashcat module:
 
