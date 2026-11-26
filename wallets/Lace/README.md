@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="lace_logo" src="https://avatars.githubusercontent.com/u/12909177?v=4" /> Lace extractor
+# <img width="28" height="28" alt="658511a5a824e13cb9c7ac80_Lace Wallet Logo(1)" src="https://github.com/user-attachments/assets/1ed9c097-8218-4d08-be3a-980bbb1d1d43" /> Lace extractor
 
 Extracts hashes from the Lace browser extension (Cardano, by IOG). Cracked with our custom hashcat module:
 
