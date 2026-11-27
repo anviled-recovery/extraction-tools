@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="1Password_icon(1)" src="https://github.com/user-attachments/assets/0cac6c3c-2ff6-4631-92e5-40aaeb506e19" /> 1Password Desktop extractor
+# <img width="30" height="30" alt="1Password_icon(1)" src="https://github.com/user-attachments/assets/0cac6c3c-2ff6-4631-92e5-40aaeb506e19" /> 1Password Desktop extractor
 
 Extracts password-verifier hashes from local 1Password data on this computer: the **1Password 8 desktop app**'s local database (`1password.sqlite`, mode 31800), plus legacy local vaults (`.agilekeychain` → mode 6600 and `.opvault` → mode 8200 folders, e.g. old backups). Cracked with stock hashcat modes:
 
