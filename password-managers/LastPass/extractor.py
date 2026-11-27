@@ -11,6 +11,20 @@ the stock hashcat mode-6800 contract:
 
   <hex(ct[0:16])>:<iterations>:<email>:<hex(iv)>
 
+Fallback (custom mode 90062): when a profile has NO modern "_offline"
+record, the extractor instead hunts the persisted vault state cache —
+the extension's local, AES-256-CBC-encrypted copy of the vault's JSON
+state (IndexedDB database "sha256(email)-state", store "state", rows
+{slice, data = "!b64(iv)|b64(ct)"}, or the localforage fallback key of
+the same name) — and emits, per account:
+
+  $lastpass-redux$<email>*<iter>*<hex iv>*<hex ct_last>*<hex ct_prev>*<hex ct_first>
+
+the CBC IV plus three encrypted blocks of the vault's JSON state (the
+first block and the last two). The legacy "accts"/ECB-era artifacts are
+NOT redux-compatible: ECB has no IV, and the legacy blob is the
+encrypted username, not the vault JSON.
+
 Sources (all generations):
   modern   localforage record  sha256(email) + "_offline"  =
            {iterations, offlineProvider, encryptedUsername
@@ -46,6 +60,7 @@ import tempfile
 import threading
 
 MODE_LASTPASS = 6800
+MODE_LASTPASS_REDUX = 90062
 OUTPUT_NAME = "lastpass-hash.txt"
 
 LASTPASS_EXTENSION_ID = "hdokiejnpimakedhajhdlcegeplioahd"
@@ -87,6 +102,18 @@ MAX_SALT_LEN = 32  # module_06800 salt (email) limit
 def format_6800(email, iterations, ct16, iv):
     """<hex ct16>:<iterations>:<email>:<hex iv>  (stock mode 6800)."""
     return "%s:%d:%s:%s" % (ct16.hex(), iterations, email, iv.hex())
+
+
+def format_redux(email, iterations, iv, ct):
+    """$lastpass-redux$<email>*<iter>*<iv>*<ct_last>*<ct_prev>*<ct_first>
+    (custom mode 90062). The vault key is PBKDF2-HMAC-SHA256(password,
+    email, iterations); ct is the AES-256-CBC-encrypted persisted vault
+    state (LastPass's JSON). Witnesses: PKCS7 padding of the last block
+    (dec(ct_last) XOR ct_prev) and a '{"<letter>' plaintext start
+    (dec(ct_first) XOR iv)."""
+    return "$lastpass-redux$%s*%d*%s*%s*%s*%s" % (
+        email, iterations, iv.hex(),
+        ct[-16:].hex(), ct[-32:-16].hex(), ct[:16].hex())
 
 
 # ------------------------------------------------------- record parsing
@@ -281,6 +308,62 @@ def parse_accts_value(raw, where, path):
     return None
 
 
+# ------------------------------------------- redux fallback (mode 90062)
+# The persisted vault state cache: IndexedDB database
+# "sha256(email)-state" (store "state", rows {slice, data}) with a
+# localforage fallback key of the same name. Each row's data is the
+# module-3440 CBC form "!b64(iv)|b64(ct)" of one JSON state slice
+# ('{"user":...', '{"language":...', '{"passwords":...'). A "$" prefix
+# means the row is wrapped under the MFA storage key (not on disk), a
+# "#" prefix the new AES-GCM form — neither is redux-compatible.
+
+_STATE_DB_RE = re.compile(r"([0-9a-f]{64})-state")
+
+_GCM_BLOB_RE = re.compile(
+    rb"#([A-Za-z0-9+/]{16,}={0,2})\|([A-Za-z0-9+/]{8,}={0,2})")
+
+
+def hunt_vault_cache_blobs(raw, bound=None):
+    """CBC vault-state blobs in a stored value: a persisted redux state
+    row ('{slice, data}' where data = '!b64(iv)|b64(ct)') or the
+    localforage fallback whole-state record. Only ciphertext of at
+    least two blocks qualifies — the 90062 witnesses need the first
+    block and the last two. 'bound' is the account hash when the key
+    names it (the '<hash>-state' fallback key), else None."""
+    out = []
+    for cand in _byte_variants(raw):
+        if b"!" not in cand:
+            continue
+        for m in _OFFLINE_BLOB_RE.finditer(cand):
+            try:
+                iv = base64.b64decode(m.group(2), validate=True)
+                ct = base64.b64decode(m.group(3), validate=True)
+            except (binascii.Error, ValueError):
+                continue
+            if len(iv) != 16 or len(ct) < 32 or len(ct) % 16:
+                continue
+            blob = {"iv": iv, "ct": ct, "mfa": m.group(1) == b"$",
+                    "bound": bound}
+            if blob not in out:  # byte variants can find one blob twice
+                out.append(blob)
+    return out
+
+
+def _looks_like_state_row(raw):
+    """A persisted redux state row carries a 'slice' field plus the
+    encrypted 'data' ('!' = CBC, '#' = GCM). This distinguishes it from
+    the '_offline' record (encryptedUsername) and the persistedSession
+    record (encryptedVaultKey), whose '!' blobs are not vault state."""
+    for cand in _byte_variants(raw):
+        if b"slice" in cand and (b"!" in cand or b"#" in cand):
+            return True
+    return False
+
+
+def _has_gcm_blob(raw):
+    return any(_GCM_BLOB_RE.search(cand) for cand in _byte_variants(raw))
+
+
 # ---------------------------------------------------------------- extraction
 
 def _json_layers(value):
@@ -309,7 +392,18 @@ def _json_layers(value):
 
 def _new_ctx():
     return {"emails": set(), "iters": {}, "accounts": [],
-            "notices": [], "notes": []}
+            "notices": [], "notes": [], "redux": {}}
+
+
+def _redux_dir(ctx, path, where):
+    """Per-storage redux fallback state: account markers (the sha256
+    email hash of every '<hash>-state' database name / fallback key
+    seen) and the CBC vault-state blobs found."""
+    d = ctx["redux"].get(path)
+    if d is None:
+        d = ctx["redux"][path] = {"where": where, "hashes": set(),
+                                  "blobs": []}
+    return d
 
 
 def _handle_decoded_kv(key_text, raw, where, path, ctx):
@@ -398,8 +492,22 @@ def scan_leveldb(db_dir, where, ctx, shared=False):
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
         for key, value in leveldb_payloads(tmp):
-            if not isinstance(key, (bytes, bytearray)) \
-                    or not isinstance(value, (bytes, bytearray)):
+            if not isinstance(value, (bytes, bytearray)):
+                continue
+            value = bytes(value)
+            if not shared and _looks_like_state_row(value):
+                # redux fallback: a persisted vault state row
+                # ({slice, data = !b64(iv)|b64(ct)}) in the extension's
+                # IndexedDB — feed the mode-90062 branch
+                d = _redux_dir(ctx, db_dir, where)
+                before = len(d["blobs"])
+                d["blobs"].extend(hunt_vault_cache_blobs(value))
+                if len(d["blobs"]) == before and _has_gcm_blob(value):
+                    ctx["notes"].append(
+                        "%s: vault state rows use the new AES-GCM "
+                        "wrapping - mode 90062 needs the CBC form; "
+                        "contact us" % where)
+            if not isinstance(key, (bytes, bytearray)):
                 continue
             for text in _key_text_candidates(key):
                 if shared:
@@ -414,8 +522,19 @@ def scan_leveldb(db_dir, where, ctx, shared=False):
                         or "lastLoggedInUsername" in text
                         or "persistedSession" in text
                         or text == "user"):
-                    _handle_decoded_kv(text, bytes(value), where, db_dir, ctx)
+                    _handle_decoded_kv(text, value, where, db_dir, ctx)
                     break
+                if not shared:
+                    # '<sha256(email)>-state': the localforage fallback
+                    # key of the persisted vault state, or the state
+                    # database's name in the IndexedDB metadata
+                    m = _STATE_DB_RE.search(text)
+                    if m:
+                        d = _redux_dir(ctx, db_dir, where)
+                        d["hashes"].add(m.group(1))
+                        d["blobs"].extend(hunt_vault_cache_blobs(
+                            value, bound=m.group(1)))
+                        break
     if failures:
         ctx["notes"].append(
             "%s: could not copy %s — close the browser and run again"
@@ -445,6 +564,7 @@ def finalize(ctx):
     rows = []
     notes = []
     seen_lines = set()
+    emitted = set()  # emails (lowercased) that got a mode-6800 line
     for acc in ctx["accounts"]:
         where = acc["where"]
         email = _bind_email(acc.get("hash"), ctx["emails"])
@@ -486,10 +606,109 @@ def finalize(ctx):
         if line in seen_lines:
             continue
         seen_lines.add(line)
+        emitted.add(email.lower())
         rows.append((acc["path"],
                      "%s, account %s (%d iterations, %s)"
                      % (where, email, iterations, acc["src"]),
                      line, MODE_LASTPASS))
+
+    # --- Redux fallback (mode 90062): accounts whose storage holds a
+    # persisted vault state cache but yielded no mode-6800 line
+    for path in sorted(ctx["redux"]):
+        d = ctx["redux"][path]
+        where = d["where"]
+        uniq = {}
+        for b in d["blobs"]:  # identical blob via several serializations
+            k = (b["iv"], b["ct"])
+            if k not in uniq or (uniq[k]["bound"] is None
+                                 and b["bound"] is not None):
+                uniq[k] = b
+        blobs = list(uniq.values())
+        if not blobs:
+            if d["hashes"]:
+                notes.append(
+                    "%s: a persisted vault state cache exists but no "
+                    "readable encrypted state rows were found - skipped"
+                    % where)
+            continue
+        accounts = []
+        for h in sorted(d["hashes"]):
+            email = _bind_email(h, ctx["emails"])
+            if email is None:
+                notes.append(
+                    "%s: a persisted vault state cache was found for an "
+                    "account whose email is not recoverable from this "
+                    "storage (it is the KDF salt — the line is useless "
+                    "without it). Contact us for a guided manual "
+                    "extraction" % where)
+                continue
+            iterations = ctx["iters"].get(h)
+            if not iterations:
+                notes.append(
+                    "%s: account %s has a persisted vault state cache "
+                    "but no readable iteration count - skipped"
+                    % (where, email))
+                continue
+            accounts.append((h, email, iterations))
+        if not accounts and not d["hashes"]:
+            # no account marker readable (e.g. a Firefox state database
+            # whose obfuscated file name did not decode): bind the only
+            # account this machine knows about, if there is exactly one
+            if len(ctx["emails"]) == 1:
+                email = sorted(ctx["emails"])[0]
+                for variant in dict.fromkeys((email, email.lower())):
+                    h = hashlib.sha256(variant.encode("utf-8")).hexdigest()
+                    if h in ctx["iters"]:
+                        accounts.append((h, variant, ctx["iters"][h]))
+                        break
+            if not accounts:
+                notes.append(
+                    "%s: encrypted vault state rows were found but the "
+                    "account they belong to could not be determined "
+                    "from this storage. Contact us for a guided manual "
+                    "extraction" % where)
+        if len(accounts) > 1:
+            notes.append(
+                "%s: several accounts share this profile's vault state "
+                "cache — one line was emitted per account from the same "
+                "cache rows; at most one will match" % where)
+        for h, email, iterations in accounts:
+            who = "account %s" % email
+            if email.lower() in emitted:
+                continue  # mode 6800 already covers this account
+            if iterations == 1:
+                notes.append(
+                    "%s: %s uses the pre-2011 legacy KDF (iterations=1) "
+                    "— mode 90062 cannot verify it, so no line was "
+                    "emitted. Contact us: a custom module can cover it"
+                    % (where, who))
+                continue
+            cands = [b for b in blobs
+                     if not b["mfa"] and b["bound"] in (None, h)]
+            if not cands:
+                if any(b["mfa"] and b["bound"] in (None, h)
+                       for b in blobs):
+                    notes.append(
+                        "%s: %s has MFA-protected offline login "
+                        "(yubikey/sesame) — the persisted vault state "
+                        "cache is encrypted under a hardware-token key "
+                        "that is not stored on disk, so it cannot be "
+                        "cracked; skipped" % (where, who))
+                else:
+                    notes.append(
+                        "%s: %s — no readable vault state rows could be "
+                        "attributed to this account - skipped"
+                        % (where, who))
+                continue
+            best = max(cands, key=lambda b: len(b["ct"]))
+            line = format_redux(email, iterations, best["iv"], best["ct"])
+            if line in seen_lines:
+                continue
+            seen_lines.add(line)
+            rows.append((path,
+                         "%s, account %s (%d iterations, persisted vault "
+                         "state cache)" % (where, email, iterations),
+                         line, MODE_LASTPASS_REDUX))
     deduped = []
     for n in ctx["notes"] + notes:
         if n and n not in deduped:
@@ -733,7 +952,7 @@ def leveldb_payloads(db_dir):
 # "LastPassData"), so every .sqlite in the idb directory is read.
 
 IDB_STORES = {"keyvaluepairs", "LastPassData", "store",
-              "storage-local-data", "keyval"}
+              "storage-local-data", "keyval", "state"}
 
 
 def _decode_idb_key(raw):
@@ -835,6 +1054,64 @@ def _looks_like_lp_key(key):
     return any(rx.search(key) for rx, _k in _KEY_RES)
 
 
+def _rot_decode(text):
+    """Reverse Firefox's IndexedDB file-name obfuscation (letters rot13,
+    digits rot5)."""
+    out = []
+    for ch in text:
+        o = ord(ch)
+        if "a" <= ch <= "z":
+            out.append(chr((o - 97 + 13) % 26 + 97))
+        elif "A" <= ch <= "Z":
+            out.append(chr((o - 65 + 13) % 26 + 65))
+        elif "0" <= ch <= "9":
+            out.append(chr((o - 48 + 5) % 10 + 48))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _ff_state_db_names(idb_dir):
+    """Best-effort account markers from Firefox's obfuscated IndexedDB
+    file names: '<id>-<obfuscated name>.sqlite' decodes to
+    '<sha256(email)>-state' for the persisted vault state database."""
+    try:
+        names = os.listdir(idb_dir)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(".sqlite"):
+            continue
+        base = name[:-len(".sqlite")]
+        if "-" in base:
+            base = base.split("-", 1)[1]
+        m = re.fullmatch(r"([0-9a-f]{64})-state", _rot_decode(base))
+        if m:
+            yield m.group(1)
+
+
+def _scan_idb_rows(idb_dir, where, path, ctx):
+    """Rows of every Firefox IndexedDB database in one idb directory:
+    LastPass records for the 6800 path plus redux-fallback state rows
+    (mode 90062) and account markers."""
+    for h in _ff_state_db_names(idb_dir):
+        _redux_dir(ctx, path, where)["hashes"].add(h)
+    for key, data in _read_idb_dir(idb_dir):
+        if _looks_like_lp_key(key) and isinstance(data, (bytes, bytearray)):
+            _handle_decoded_kv(key, bytes(data), where, path, ctx)
+        if not isinstance(data, (bytes, bytearray)):
+            continue
+        m = _STATE_DB_RE.search(key)
+        if m:  # localforage fallback key '<sha256(email)>-state'
+            d = _redux_dir(ctx, path, where)
+            d["hashes"].add(m.group(1))
+            d["blobs"].extend(hunt_vault_cache_blobs(bytes(data),
+                                                     bound=m.group(1)))
+        elif _looks_like_state_row(data):
+            d = _redux_dir(ctx, path, where)
+            d["blobs"].extend(hunt_vault_cache_blobs(bytes(data)))
+
+
 def scan_storage_js(path, where, ctx):
     """Firefox chrome.storage.local: plain JSON in storage.js. Holds the
     persisted session (live-key notice) and possibly legacy records."""
@@ -863,10 +1140,7 @@ def scan_firefox_profile(profile, ctx):
     moz-extension+++ origins, plus the extension's storage.js."""
     where = "Firefox extension (%s)" % os.path.basename(profile)
     for origin in _ff_origins(profile):
-        for key, data in _read_idb_dir(os.path.join(origin, "idb")):
-            if _looks_like_lp_key(key) and \
-                    isinstance(data, (bytes, bytearray)):
-                _handle_decoded_kv(key, bytes(data), where, profile, ctx)
+        _scan_idb_rows(os.path.join(origin, "idb"), where, profile, ctx)
     storage_js = os.path.join(profile, "browser-extension-data",
                               FF_GUID, "storage.js")
     if os.path.isfile(storage_js):
@@ -1007,11 +1281,8 @@ def scan_target(target, ctx):
     elif kind == "firefox":
         scan_firefox_profile(target["path"], ctx)
     elif kind == "firefox-idb":
-        for key, data in _read_idb_dir(target["path"]):
-            if _looks_like_lp_key(key) \
-                    and isinstance(data, (bytes, bytearray)):
-                _handle_decoded_kv(key, bytes(data), target["where"],
-                                   target["path"], ctx)
+        _scan_idb_rows(target["path"], target["where"], target["path"],
+                       ctx)
     elif kind == "storagejs":
         scan_storage_js(target["path"], target["where"], ctx)
 
@@ -1344,6 +1615,29 @@ V6_BLOB = "$!T3t3CO1WhgdcKAct7Kmm8A==|064cPMSB+7OR+rOSr3QN+yldq52Z7myCPx" \
           "h5szwAwxF3FxKgaUhejGiaZETTjxpbjj0V1rqtpAIlZ2sN3nSJfX4sQVT9lVUR" \
           "q49RDDQeS2M="
 
+# --- redux fallback (mode 90062) fixtures. R1_CT is AES-256-CBC of the
+# JSON state plaintext R1_PT (valid PKCS7) under the vault key
+# PBKDF2-HMAC-SHA256(R1_PASS, salt=R1_EMAIL, R1_ITER) with R1_IV —
+# built and cross-checked with pycryptodome, embedded so the format
+# self-test also runs on machines without it.
+R1_EMAIL = "redux.user@example.com"
+R1_PASS = b"correct horse battery"
+R1_ITER = 100100
+R1_IV = bytes.fromhex("00112233445566778899aabbccddeeff")
+R1_PT = b'{"user":{"username":"redux.user@example.com",' \
+        b'"iterations":100100},"passwords":[]}'
+R1_CT = bytes.fromhex(
+    "76d694683e911a241bd8bf9ea8f3e31bbe339872380cb5c88387d041f8e62aff"
+    "9c5d9a016483af121f202e4b0f4837058b206a6c20eaaee0e0b71290f67868be"
+    "39cc1de3e0f7b3bc91150cc657126a6f23426c1bcee2801abadf7a93ed5cd5fb")
+R1_LINE = "$lastpass-redux$redux.user@example.com*100100*" \
+          "00112233445566778899aabbccddeeff*" \
+          "23426c1bcee2801abadf7a93ed5cd5fb*" \
+          "39cc1de3e0f7b3bc91150cc657126a6f*" \
+          "76d694683e911a241bd8bf9ea8f3e31b"
+R1_BLOB = "!" + base64.b64encode(R1_IV).decode() + "|" \
+          + base64.b64encode(R1_CT).decode()
+
 
 def _varint_bytes(value):
     out = bytearray()
@@ -1434,6 +1728,128 @@ def _accts_text(iterations, payload, type_field=None):
     if type_field:
         head += "type=%s\n" % type_field
     return head + "data=" + chunks.decode("latin-1")
+
+
+def _pkcs7_ok(block):
+    pad = block[-1]
+    return 1 <= pad <= 16 and block[-pad:] == bytes([pad]) * pad
+
+
+def _self_test_redux():
+    """Redux fallback (mode 90062): fixture crypto (pycryptodome, for
+    fixture building/witness checks only — the extractor itself stays
+    stdlib), blob hunting, and end-to-end through synthetic LevelDB."""
+    try:
+        from Crypto.Cipher import AES
+    except ImportError:
+        AES = None
+
+    # --- line assembly is byte-exact and has the 90062 shape
+    assert format_redux(R1_EMAIL, R1_ITER, R1_IV, R1_CT) == R1_LINE
+    assert re.match(
+        r"^\$lastpass-redux\$[^*]+\*\d+\*[0-9a-f]{32}(\*[0-9a-f]{32}){3}$",
+        R1_LINE)
+
+    if AES is not None:
+        # the embedded fixture really is AES-256-CBC(R1_PT) under the
+        # PBKDF2 key with valid PKCS7 (guards against fixture drift)
+        key = hashlib.pbkdf2_hmac("sha256", R1_PASS, R1_EMAIL.encode(),
+                                  R1_ITER, 32)
+        pad = 16 - (len(R1_PT) % 16)
+        ct = AES.new(key, AES.MODE_CBC, R1_IV).encrypt(
+            R1_PT + bytes([pad]) * pad)
+        assert ct == R1_CT
+
+        # --- witnesses: the right password passes both, a wrong
+        # password fails both (the module's two checks, run locally)
+        def _witnesses_ok(k):
+            dec_last = AES.new(k, AES.MODE_ECB).decrypt(R1_CT[-16:])
+            tail = bytes(a ^ b for a, b in zip(dec_last, R1_CT[-32:-16]))
+            dec_first = AES.new(k, AES.MODE_ECB).decrypt(R1_CT[:16])
+            head = bytes(a ^ b for a, b in zip(dec_first, R1_IV))
+            return _pkcs7_ok(tail) and bool(re.match(rb'\{"[a-z]', head))
+        assert _witnesses_ok(key)
+        wrong = hashlib.pbkdf2_hmac("sha256", b"wrong password",
+                                    R1_EMAIL.encode(), R1_ITER, 32)
+        assert not _witnesses_ok(wrong)
+    else:
+        print("note: pycryptodome not available - redux crypto checks "
+              "skipped (format and end-to-end checks still run)")
+
+    # --- blob hunting over the serializations a state row can have
+    for raw in (_v8_obj({"slice": "user", "data": R1_BLOB}),
+                json.dumps({"slice": "user", "data": R1_BLOB}).encode(),
+                b"junk " + R1_BLOB.encode() + b" junk"):
+        blobs = hunt_vault_cache_blobs(raw)
+        assert len(blobs) == 1 and blobs[0]["ct"] == R1_CT \
+            and blobs[0]["iv"] == R1_IV and not blobs[0]["mfa"], raw
+    # a one-block ciphertext (the _offline email blob) is not redux
+    # material — the witnesses need the last TWO blocks
+    assert hunt_vault_cache_blobs(V2_BLOB.encode()) == []
+    assert hunt_vault_cache_blobs(b"\x00\xff garbage !!!!") == []
+    assert not _looks_like_state_row(b'{"slice": "encrypted junk"}')
+    assert _looks_like_state_row(_v8_obj({"slice": "user",
+                                          "data": R1_BLOB}))
+    assert not _looks_like_state_row(json.dumps(
+        {"user": "x", "encryptedVaultKey": "!aaaa|bbbb"}).encode())
+
+    # --- end-to-end: a synthetic Chromium IndexedDB holding ONLY a
+    # persisted vault state cache (state-database name in the metadata
+    # + one {slice, data} row; no _offline record) -> one 90062 line
+    sha = _sha(R1_EMAIL)
+    marker_key = (b"\x00\xc9chrome-extension://"
+                  + LASTPASS_EXTENSION_ID.encode()
+                  + b"\x00" + (sha + "-state").encode())
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (marker_key, b"\x02"),
+            (b"\x03\x01\x01\x18row1",
+             _v8_obj({"slice": "user", "data": R1_BLOB})),
+            ((sha + "_iter").encode(), b"\xff\x0f" + _v8_val(R1_ITER)),
+            (b"lastLoggedInUsername", b"\xff\x0f" + _v8_str(R1_EMAIL)),
+        ])
+        res = process_targets([{"kind": "leveldb", "path": db,
+                                "where": "test idb"}])
+    assert [r[2] for r in res["rows"]] == [R1_LINE], res
+    assert res["rows"][0][3] == MODE_LASTPASS_REDUX
+
+    # --- precedence: an account with a working _offline record gets the
+    # 6800 line; the redux branch stays silent for it
+    sha1 = _sha(V1_EMAIL)
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"\x00\xc9x" + (sha1 + "-state").encode(), b"\x02"),
+            (b"\x03\x01\x01\x18row1",
+             _v8_obj({"slice": "user", "data": R1_BLOB})),
+            ((sha1 + "_offline").encode(),
+             _v8_obj({"iterations": V1_ITER, "offlineProvider": None,
+                      "encryptedUsername": V1_BLOB})),
+            ((sha1 + "_iter").encode(), b"\xff\x0f" + _v8_val(V1_ITER)),
+            (b"lastLoggedInUsername", b"\xff\x0f" + _v8_str(V1_EMAIL)),
+        ])
+        res = process_targets([{"kind": "leveldb", "path": db,
+                                "where": "test idb"}])
+    assert [r[2] for r in res["rows"]] == [V1_LINE], res
+
+    # --- "$"-wrapped (MFA) state rows -> no line, clear note
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"\x00\xc9x" + (sha + "-state").encode(), b"\x02"),
+            (b"\x03\x01\x01\x18row1",
+             _v8_obj({"slice": "user", "data": "$" + R1_BLOB})),
+            ((sha + "_iter").encode(), b"\xff\x0f" + _v8_val(R1_ITER)),
+            (b"lastLoggedInUsername", b"\xff\x0f" + _v8_str(R1_EMAIL)),
+        ])
+        res = process_targets([{"kind": "leveldb", "path": db,
+                                "where": "test idb"}])
+    assert res["rows"] == [], res
+    assert any("MFA" in n for n in res["notes"]), res
 
 
 def self_test():
@@ -1632,6 +2048,9 @@ def self_test():
                                 "where": "empty"}])
     assert res["rows"] == []
 
+    # --- redux fallback (mode 90062)
+    _self_test_redux()
+
     print("self-test OK")
 
 
@@ -1644,9 +2063,9 @@ def main():
         pass
 
     parser = argparse.ArgumentParser(
-        description="Extract the stock hashcat line (mode 6800) from "
-                    "LastPass browser extension storage. Offline, "
-                    "read-only.")
+        description="Extract hashcat lines (stock mode 6800; custom "
+                    "mode 90062 redux fallback) from LastPass browser "
+                    "extension storage. Offline, read-only.")
     parser.add_argument("--dir", metavar="PATH",
                         help="scan a specific extension storage folder / "
                              "Firefox profile instead of the interactive "
