@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """1Password desktop extractor (1Password 8 + legacy local vaults).
 
-Reads 1Password 8 desktop app data (mode 31800), plus legacy
+Reads the 1Password 8 desktop app's local SQLite database
+(`1password.sqlite` — accounts + keysets, mode 31800), plus legacy
 .agilekeychain (mode 6600) and .opvault (mode 8200) local vaults.
 Offline, read-only. For the browser extension use the Extension
 extractor instead.
@@ -18,26 +19,16 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
+from urllib.parse import quote
 
 MODE_AGILEKEYCHAIN = 6600
 MODE_OPVAULT = 8200
 MODE_MOBILEKEYCHAIN = 31800
 OUTPUT_NAME = "1password-desktop-hash.txt"
-
-# 1Password 8 browser extension ids (Chromium). The current companion
-# extension and the legacy "desktop app required" one.
-OP8_EXTENSION_IDS = (
-    "aeblfdkhhhdcdjpifhhbdiojplfjncoa",   # 1Password - Password Manager
-    "aomjjhallfgjeglblehebfpbcfeobpgk",   # 1Password extension (classic)
-)
-OP8_IDB_DIRNAMES = tuple(
-    "chrome-extension_%s_0.indexeddb.leveldb" % eid
-    for eid in OP8_EXTENSION_IDS)
-IDB_PARENT = "IndexedDB"
-STORE_MAX_DEPTH = 6
 
 MAX_DEPTH = 5
 SKIP_DIRS = {
@@ -302,443 +293,172 @@ def _read_text(path):
         return None
 
 
-# ----------------------------------------- Chromium LevelDB (stdlib reader)
-# Same battle-tested reader as the other extractors: log files, sstables
-# and raw Snappy, no third-party packages. The originals are copied to a
-# temp dir first so a running browser's locks cannot break the read.
+# ------------------------------------------- 1Password 8 desktop SQLite
+# The 1Password 8 desktop app (Electron shell + Rust core) keeps the
+# account record (email + Secret Key) and the keyset records in a SQLite
+# database — `1password.sqlite` — NOT in LevelDB. Verified against two
+# independent real databases (see _research/pm-stock/
+# notes-1password-31800.md for the citations):
+#
+#   accounts (id INTEGER PK, local_version, data BLOB, account_uuid)
+#     data = JSON: user_email, sign_in_provider.secret_key, ...
+#   account_objects (id, account_id -> accounts.id, uuid, object_type,
+#                    local_version, data BLOB)
+#     object_type='keyset' rows: data = JSON with keyset_uuid,
+#     encrypted_by ('mp' = wrapped by the account password), enc_sym_key
+#     (a JSON string holding {alg, p2c, p2s, iv, data, enc, kid, cty}).
+#
+# The database is opened read-only; when a non-empty WAL sidecar exists
+# or the read-only open fails (app running / locked), the database and
+# its sidecars are copied to a temp dir first — the originals are only
+# ever read.
 
-LOG_BLOCK_SIZE = 32768
-SSTABLE_MAGIC = 0xDB4775248B80FB57
+_OP8_SK_XOR_KEY = b"This is an obfuscation key used to mask "
 
 
-def _varint(data, pos):
-    result = 0
-    shift = 0
-    while pos < len(data):
-        b = data[pos]
-        pos += 1
-        result |= (b & 0x7F) << shift
-        if not b & 0x80:
-            return result, pos
-        shift += 7
-    raise ValueError("truncated varint")
+def _deobfuscate_secret_key(value):
+    """1Password sometimes stores the Secret Key XOR-masked: 80 hex
+    chars + an 'obfus' suffix. -> the plain Secret Key, or None."""
+    try:
+        raw = bytes.fromhex(value[:-5])
+    except (ValueError, TypeError):
+        return None
+    if len(raw) != 40:
+        return None
+    key = "".join(chr(raw[i] ^ _OP8_SK_XOR_KEY[i]) for i in range(40))
+    if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+           for c in key):
+        return None
+    return key
 
 
-def snappy_decompress(data):
-    """Decompress a raw (unframed) Snappy stream."""
-    _, pos = _varint(data, 0)
-    out = bytearray()
-    while pos < len(data):
-        tag = data[pos]
-        pos += 1
-        kind = tag & 0x03
-        if kind == 0:  # literal
-            n = tag >> 2
-            if n < 60:
-                length = n + 1
+def _sqlite_uri(path):
+    return "file:%s?mode=ro" % quote(path.replace(os.sep, "/"))
+
+
+def _sqlite_has_live_wal(path):
+    try:
+        return os.path.getsize(path + "-wal") > 0
+    except OSError:
+        return False
+
+
+def _copy_sqlite_to_temp(path, dst):
+    """Copy the database (+ -wal/-shm sidecars) to dst; returns the
+    copied db path, or None when the main file could not be copied."""
+    target = os.path.join(dst, os.path.basename(path))
+    try:
+        shutil.copy2(path, target)
+    except OSError:
+        return None
+    for suffix in ("-wal", "-shm"):
+        try:
+            shutil.copy2(path + suffix, target + suffix)
+        except OSError:
+            pass  # sidecars are optional
+    return target
+
+
+def _sqlite_query(path, sql, params=()):
+    """Run one read-only query against a SQLite file. -> row list.
+    Raises sqlite3.Error on failure."""
+    con = sqlite3.connect(_sqlite_uri(path), uri=True)
+    try:
+        return con.execute(sql, params).fetchall()
+    finally:
+        con.close()
+
+
+def _sqlite_read_records(path):
+    """accounts + keyset rows from a 1Password 8 sqlite, as
+    (accounts, keysets) in the dict shapes scan_mobile_records expects.
+    Raises sqlite3.Error when the file cannot be read, ValueError when
+    it is not a 1Password 8 database."""
+    try:
+        acc_rows = _sqlite_query(
+            path, "SELECT id, account_uuid, data FROM accounts ORDER BY id")
+        ks_rows = _sqlite_query(
+            path, "SELECT account_id, uuid, data FROM account_objects "
+                  "WHERE object_type='keyset' ORDER BY id")
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            raise ValueError("not a 1Password 8 database")
+        raise
+    accounts = []
+    for row_id, account_uuid, data in acc_rows:
+        try:
+            obj = json.loads(data)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        email = obj.get("user_email")
+        sign_in = obj.get("sign_in_provider")
+        secret = sign_in.get("secret_key") if isinstance(sign_in, dict) \
+            else None
+        if isinstance(secret, str) and secret.endswith("obfus"):
+            secret = _deobfuscate_secret_key(secret)
+        accounts.append({"id": row_id, "uuid": account_uuid or None,
+                         "email": email, "secretKey": secret})
+    keysets = []
+    for account_id, row_uuid, data in ks_rows:
+        try:
+            obj = json.loads(data)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        enc = obj.get("enc_sym_key")
+        if isinstance(enc, str):
+            try:
+                enc = json.loads(enc)
+            except ValueError:
+                enc = None
+        if not isinstance(enc, dict):
+            continue
+        keysets.append({"uuid": obj.get("keyset_uuid") or row_uuid,
+                        "encryptedBy": obj.get("encrypted_by"),
+                        "encSymKey": enc, "account_id": account_id})
+    return accounts, keysets
+
+
+def scan_mobile_sqlite(path, where, notes):
+    """Scan one 1Password 8 desktop sqlite for account/keyset records.
+    -> {'hashes', 'note'}. Read-only: the file is opened mode=ro; when
+    a live WAL exists or the read fails, a temp copy is read instead."""
+    try:
+        if _sqlite_has_live_wal(path):
+            raise sqlite3.OperationalError("live WAL — read a copy")
+        accounts, keysets = _sqlite_read_records(path)
+    except (sqlite3.Error, ValueError) as first:
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = _copy_sqlite_to_temp(path, tmp)
+            if copied is None:
+                notes.append("%s: could not copy the database — close "
+                             "1Password and run again" % path)
+                accounts, keysets = [], []
             else:
-                nbytes = n - 59
-                length = int.from_bytes(data[pos:pos + nbytes], "little") + 1
-                pos += nbytes
-            out += data[pos:pos + length]
-            pos += length
-        else:
-            if kind == 1:      # copy, 1-byte offset
-                length = ((tag >> 2) & 0x07) + 4
-                offset = ((tag & 0xE0) << 3) | data[pos]
-                pos += 1
-            elif kind == 2:    # copy, 2-byte offset
-                length = (tag >> 2) + 1
-                offset = int.from_bytes(data[pos:pos + 2], "little")
-                pos += 2
-            else:              # copy, 4-byte offset
-                length = (tag >> 2) + 1
-                offset = int.from_bytes(data[pos:pos + 4], "little")
-                pos += 4
-            if offset < 1 or offset > len(out):
-                raise ValueError("snappy: invalid copy offset")
-            for _ in range(length):
-                out.append(out[-offset])
-    return bytes(out)
-
-
-def _read_block(data, offset, size):
-    block = data[offset:offset + size]
-    trailer = data[offset + size:offset + size + 5]
-    if len(block) < size or len(trailer) < 5:
-        raise ValueError("truncated block")
-    ctype = trailer[0]
-    if ctype == 0:
-        return block
-    if ctype == 1:
-        return snappy_decompress(block)
-    raise ValueError("unknown block compression type %d" % ctype)
-
-
-def _entry_items(block):
-    """(internal_key, value) of all entries in an uncompressed block
-    (restart-point format with prefix-shared keys)."""
-    if len(block) < 4:
-        return
-    try:
-        num_restarts = int.from_bytes(block[-4:], "little")
-        limit = len(block) - 4 - 4 * num_restarts
-        pos = 0
-        key = b""
-        while pos < limit:
-            shared, pos = _varint(block, pos)
-            non_shared, pos = _varint(block, pos)
-            vlen, pos = _varint(block, pos)
-            key = key[:shared] + bytes(block[pos:pos + non_shared])
-            pos += non_shared
-            yield key, bytes(block[pos:pos + vlen])
-            pos += vlen
-    except (ValueError, IndexError):
-        return
-
-
-def _entry_values(block):
-    """Values of all entries in an uncompressed block (restart-point
-    format)."""
-    if len(block) < 4:
-        return
-    try:
-        num_restarts = int.from_bytes(block[-4:], "little")
-        limit = len(block) - 4 - 4 * num_restarts
-        pos = 0
-        while pos < limit:
-            _, pos = _varint(block, pos)
-            non_shared, pos = _varint(block, pos)
-            vlen, pos = _varint(block, pos)
-            pos += non_shared
-            yield bytes(block[pos:pos + vlen])
-            pos += vlen
-    except (ValueError, IndexError):
-        return
-
-
-def sstable_payloads(path):
-    """Decompressed contents of every data block in a .ldb/.sst file."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError:
-        return
-    if len(data) < 48 or int.from_bytes(data[-8:], "little") != SSTABLE_MAGIC:
-        return
-    try:
-        footer = data[-48:-8]
-        _, p = _varint(footer, 0)
-        _, p = _varint(footer, p)
-        idx_off, p = _varint(footer, p)
-        idx_size, p = _varint(footer, p)
-        index_block = _read_block(data, idx_off, idx_size)
-    except (ValueError, IndexError):
-        return
-    for handle in _entry_values(index_block):
-        try:
-            off, q = _varint(handle, 0)
-            size, q = _varint(handle, q)
-            yield _read_block(data, off, size)
-        except (ValueError, IndexError):
-            continue
-
-
-def log_record_payloads(path):
-    """Logical record payloads (WriteBatches) from a .log file,
-    reassembled across 32 KiB block fragments."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError:
-        return
-    fragments = []
-    for block_start in range(0, len(data), LOG_BLOCK_SIZE):
-        block = data[block_start:block_start + LOG_BLOCK_SIZE]
-        pos = 0
-        while pos + 7 <= len(block):
-            length = int.from_bytes(block[pos + 4:pos + 6], "little")
-            rtype = block[pos + 6]
-            pos += 7
-            if rtype == 0 and length == 0:
-                break
-            if pos + length > len(block):
-                break
-            payload = block[pos:pos + length]
-            pos += length
-            if rtype == 1:
-                yield bytes(payload)
-                fragments = []
-            elif rtype == 2:
-                fragments = [payload]
-            elif rtype == 3:
-                if fragments:
-                    fragments.append(payload)
-            elif rtype == 4:
-                if fragments:
-                    fragments.append(payload)
-                    yield b"".join(fragments)
-                    fragments = []
-
-
-def writebatch_items(record):
-    """All (key, value) pairs stored by a WriteBatch log record."""
-    if len(record) < 12:
-        return
-    pos = 12
-    try:
-        while pos < len(record):
-            rtype = record[pos]
-            pos += 1
-            klen, pos = _varint(record, pos)
-            key = bytes(record[pos:pos + klen])
-            pos += klen
-            if rtype == 1:
-                vlen, pos = _varint(record, pos)
-                yield key, bytes(record[pos:pos + vlen])
-                pos += vlen
-            elif rtype == 0:
-                continue
-            else:
-                break
-    except (ValueError, IndexError):
-        return
-
-
-def leveldb_values(db_dir):
-    """Every value readable from a LevelDB directory (.ldb/.sst data
-    blocks and .log WriteBatches)."""
-    try:
-        names = os.listdir(db_dir)
-    except OSError:
-        return
-    for name in sorted(names):
-        low = name.lower()
-        if low.endswith((".ldb", ".sst")):
-            for block in sstable_payloads(os.path.join(db_dir, name)):
-                for _ikey, value in _entry_items(block):
-                    yield value
-    for name in sorted(names):
-        if name.lower().endswith(".log"):
-            for record in log_record_payloads(os.path.join(db_dir, name)):
-                for _key, value in writebatch_items(record):
-                    yield value
-
-
-def copy_to_temp(src_dir, dst):
-    """Copy a (possibly locked) LevelDB folder; returns the file paths
-    that could not be copied. The originals are only read."""
-    failures = []
-    for root, _dirs, files in os.walk(src_dir):
-        rel = os.path.relpath(root, src_dir)
-        target = os.path.join(dst, rel)
-        os.makedirs(target, exist_ok=True)
-        for name in files:
-            if name == "LOCK":  # the lock file itself is never needed
-                continue
-            s = os.path.join(root, name)
-            try:
-                shutil.copy2(s, os.path.join(target, name))
-            except OSError:
-                failures.append(os.path.join(rel, name))
-    return failures
-
-# -------------------------------------------- V8-serialized record carving
-# The 1Password 8 app and its browser extension keep the account record
-# (email + Secret Key) and the keyset records (encSymKey{alg,p2c,p2s,iv,
-# data}, encryptedBy) as V8-serialized objects inside Chromium IndexedDB
-# values. The carver below ports the proven approach: hunt the field-name
-# patterns in the raw bytes and decode just enough V8 (strings, ints,
-# nested objects) to recover the records.
-
-_V8_STR = 0x22     # '"' string tag
-_V8_OBJ = 0x6F     # 'o' begin-object tag
-_V8_END = 0x7B     # '{' end-object tag
-_V8_INT = 0x49     # 'I' zigzag-varint int32 tag
-
-
-def _v8_read_string(data, pos):
-    """V8 string at pos ('"' tag + varint length + bytes) -> (str, pos)."""
-    if pos >= len(data) or data[pos] != _V8_STR:
-        return None, pos
-    pos += 1
-    length, pos = _varint(data, pos)
-    if pos + length > len(data):
-        return None, pos
-    return data[pos:pos + length].decode("utf-8", "replace"), pos + length
-
-
-def _v8_parse_object(data, pos):
-    """V8 object at pos ('o' tag) -> (dict, pos). Tolerant: unknown value
-    tags are skipped one byte at a time (the records we carve only use
-    strings, zigzag ints and nested objects)."""
-    if pos >= len(data) or data[pos] != _V8_OBJ:
-        return None, pos
-    pos += 1
-    obj = {}
-    while pos < len(data):
-        if data[pos] == _V8_END:
-            pos += 1
-            try:
-                _, pos = _varint(data, pos)
-            except ValueError:
-                pass
-            break
-        key, new_pos = _v8_read_string(data, pos)
-        if key is None:
-            break
-        pos = new_pos
-        if pos >= len(data):
-            break
-        tag = data[pos]
-        if tag == _V8_STR:
-            obj[key], pos = _v8_read_string(data, pos)
-            if obj[key] is None:
-                break
-        elif tag == _V8_OBJ:
-            obj[key], pos = _v8_parse_object(data, pos)
-            if obj[key] is None:
-                break
-        elif tag == _V8_INT:
-            pos += 1
-            try:
-                val, pos = _varint(data, pos)
-            except ValueError:
-                break
-            obj[key] = (val >> 1) ^ -(val & 1)  # zigzag decode
-        else:
-            pos += 1  # null/oddball/double/other: skip the tag
-    return obj, pos
-
-
-def _carve_accounts(blob):
-    """Account records carved from raw IndexedDB bytes: an 'email' string
-    field followed (within 300 bytes) by a 'secretKey' string field."""
-    out = []
-    seen = set()
-    idx = 0
-    while True:
-        pos = blob.find(b'"\x05email"', idx)
-        if pos == -1:
-            break
-        idx = pos + 1
-        try:
-            email, epos = _v8_read_string(blob, pos + len(b'"\x05email'))
-        except ValueError:
-            continue
-        if not email or "@" not in email or len(email) > 255:
-            continue
-        window = blob[epos:epos + 300]
-        secret = None
-        for pat in (b'\x09secretKey"', b'"\x09secretKey"'):
-            s = window.find(pat)
-            if s == -1:
-                continue
-            try:
-                cand, _ = _v8_read_string(window, s + len(pat) - 1)
-            except ValueError:
-                continue
-            if cand and len(cand) < 100 and "-" in cand:
-                secret = cand
-                break
-        if secret is None:
-            continue
-        if _parse_secret_key(secret) is None:
-            continue
-        if (email, secret) in seen:
-            continue
-        seen.add((email, secret))
-        out.append({"email": email, "secretKey": secret})
-    return out
-
-
-def _carve_keysets(blob):
-    """Keyset records carved from raw IndexedDB bytes: every
-    '"\\x09encSymKey" + V8-object occurrence, with uuid/encryptedBy read
-    from the 100 bytes in front of it."""
-    out = []
-    seen = set()
-    idx = 0
-    while True:
-        pos = blob.find(b'"\x09encSymKeyo', idx)
-        if pos == -1:
-            break
-        idx = pos + 1
-        try:
-            enc, _ = _v8_parse_object(blob, pos + len(b'"\x09encSymKey'))
-        except (ValueError, IndexError):
-            continue
-        if not isinstance(enc, dict) \
-                or not enc.get("data") or not enc.get("alg"):
-            continue
-        ks = {"uuid": None, "encryptedBy": None, "encSymKey": enc}
-        chunk = blob[max(0, pos - 100):pos]
-        for name, field in ((b'"\x04uuid"', "uuid"),
-                            (b'"\x0bencryptedBy"', "encryptedBy")):
-            fpos = chunk.rfind(name)
-            if fpos == -1:
-                continue
-            try:
-                val, _ = _v8_read_string(chunk, fpos + len(name) - 1)
-            except ValueError:
-                continue
-            if val and len(val) < 100:
-                ks[field] = val
-        key = ks["uuid"] or enc["data"]
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(ks)
-    return out
-
-
-def scan_mobile_leveldb(db_dir, where, notes):
-    """Scan one Chromium LevelDB folder (browser-extension IndexedDB or
-    a 1Password 8 app store) for 1Password 8 account/keyset records.
-    -> {'hashes', 'note'}."""
-    blob = bytearray()
-    failures = []
-    with tempfile.TemporaryDirectory() as tmp:
-        failures = copy_to_temp(db_dir, tmp)
-        for value in leveldb_values(tmp):
-            blob += value
-    if failures:
-        notes.append("%s: could not copy %s — close the app/browser and "
-                     "run again" % (db_dir, ", ".join(failures)))
-    found = scan_mobile_records(_carve_accounts(bytes(blob)),
-                                _carve_keysets(bytes(blob)),
-                                notes, where)
+                try:
+                    accounts, keysets = _sqlite_read_records(copied)
+                except (sqlite3.Error, ValueError) as second:
+                    if isinstance(first, ValueError) \
+                            or isinstance(second, ValueError):
+                        notes.append("%s: not a 1Password 8 database "
+                                     "(no accounts/keysets tables)" % path)
+                    else:
+                        notes.append("%s: could not read the SQLite "
+                                     "database (%s)" % (path, second))
+                    accounts, keysets = [], []
+    found = scan_mobile_records(accounts, keysets, notes, where)
     note = None
     if not found and not notes:
         note = ("%s: no 1Password 8 account/keyset records found in this "
-                "database" % db_dir)
+                "database" % path)
     for n2 in notes:
         note = "%s; %s" % (note, n2) if note else n2
     return {"hashes": found, "note": note}
 
 # ---------------------------------------------------------------- extraction
-
-def _json_object(text):
-    """Parse a .js file that holds a JSON object, tolerating a leading
-    'var name =' wrapper. -> dict or None."""
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end < start:
-        return None
-    try:
-        obj = json.loads(text[start:end + 1])
-    except ValueError:
-        return None
-    return obj if isinstance(obj, dict) else None
-
-
-def _read_text(path):
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
-    except OSError:
-        return None
-
 
 def parse_agilekeychain(keys_obj, notes):
     """encryptionKeys.js object -> [(hash_line, label)]."""
@@ -1050,48 +770,12 @@ def vaults_under(path):
 
 # -------------------------------------------------- 1Password 8 discovery
 
-BROWSER_LABELS = {
-    "chrome sxs": "Chrome Canary",
-    "chrome": "Google Chrome",
-    "microsoft edge": "Microsoft Edge",
-    "edge": "Microsoft Edge",
-    "brave-browser": "Brave",
-    "vivaldi": "Vivaldi",
-    "opera stable": "Opera",
-    "opera": "Opera",
-    "com.operasoftware.opera": "Opera",
-    "yandexbrowser": "Yandex Browser",
-    "whale": "Naver Whale",
-    "chromium": "Chromium",
-}
-
-
-def _path_parts(path):
-    return [p for p in re.split(r"[\\/]+", path) if p]
-
-
-def _store_label(store_path):
-    parts = [p.lower() for p in _path_parts(store_path)]
-    for p in parts:
-        if p in BROWSER_LABELS:
-            return BROWSER_LABELS[p]
-    if "user data" in parts:
-        i = parts.index("user data")
-        if i > 0:
-            return _path_parts(store_path)[i - 1]
-    return None
-
-
-def _looks_like_leveldb(path):
-    try:
-        return any(e.name.lower().endswith((".log", ".ldb", ".sst"))
-                   for e in os.scandir(path))
-    except OSError:
-        return False
-
-
 def _op8_app_roots():
-    """1Password 8 desktop app data directories, per platform."""
+    """1Password 8 desktop app data directories, per platform. The
+    account/keyset records live in `1password.sqlite` somewhere inside
+    these (exact subfolder varies by app version and source — the
+    verified candidates are listed in _op8_sqlite_candidates, the walk
+    below catches the rest)."""
     system = platform.system()
     home = os.path.expanduser("~")
     roots = []
@@ -1100,10 +784,13 @@ def _op8_app_roots():
                             os.path.join(home, "AppData", "Local"))
         ra = os.environ.get("APPDATA",
                             os.path.join(home, "AppData", "Roaming"))
-        roots += [os.path.join(ra, "1Password"),
-                  os.path.join(la, "1Password")]
+        roots += [os.path.join(la, "1Password"),
+                  os.path.join(ra, "1Password")]
     elif system == "Darwin":
         lib = os.path.join(home, "Library")
+        roots.append(os.path.join(lib, "Group Containers",
+                                  "2BUA8C4S2C.com.1password", "Library",
+                                  "Application Support", "1Password"))
         roots.append(os.path.join(lib, "Application Support", "1Password"))
         gc = os.path.join(lib, "Group Containers")
         try:
@@ -1115,41 +802,91 @@ def _op8_app_roots():
             pass
     else:
         roots.append(os.path.join(home, ".config", "1Password"))
-    return [r for r in roots if os.path.isdir(r)]
+        roots.append(os.path.join(home, ".var", "app",
+                                  "com.onepassword.OnePassword", "config",
+                                  "1Password"))
+    out, seen = [], set()
+    for r in roots:
+        r = os.path.normpath(r)
+        if r not in seen and os.path.isdir(r):
+            seen.add(r)
+            out.append(r)
+    return out
 
+
+def _op8_sqlite_candidates():
+    """Verified 1password.sqlite locations (see the research notes),
+    existing files only."""
+    system = platform.system()
+    home = os.path.expanduser("~")
+    names = ["1password.sqlite", "1Password.sqlite"]
+    candidates = []
+    if system == "Windows":
+        la = os.environ.get("LOCALAPPDATA",
+                            os.path.join(home, "AppData", "Local"))
+        ra = os.environ.get("APPDATA",
+                            os.path.join(home, "AppData", "Roaming"))
+        for base in (la, ra):
+            for sub in ("1Password", os.path.join("1Password", "data")):
+                for name in names:
+                    candidates.append(os.path.join(base, sub, name))
+    elif system == "Darwin":
+        lib = os.path.join(home, "Library")
+        for root in (os.path.join(lib, "Group Containers",
+                                  "2BUA8C4S2C.com.1password", "Library",
+                                  "Application Support", "1Password"),
+                     os.path.join(lib, "Application Support", "1Password")):
+            for name in names:
+                candidates.append(os.path.join(root, "Data", name))
+                candidates.append(os.path.join(root, name))
+    else:
+        for root in (os.path.join(home, ".config", "1Password"),
+                     os.path.join(home, ".var", "app",
+                                  "com.onepassword.OnePassword", "config",
+                                  "1Password")):
+            for name in names:
+                candidates.append(os.path.join(root, name))
+    return [c for c in candidates if os.path.isfile(c)]
+
+
+def _is_sqlite_name(name):
+    low = name.lower()
+    return low.endswith(".sqlite") and not low.endswith(
+        ("-wal", "-shm", "_resources.sqlite"))
 
 
 def find_mobile_stores():
-    """-> [{'kind', 'path', 'where'}] 1Password 8 LevelDB storage
-    inside the desktop app's data dirs."""
+    """-> [{'kind', 'path', 'where'}] 1Password 8 desktop sqlite
+    databases: the verified per-OS locations first, then any other
+    *.sqlite inside the app data dirs (layout varies by version)."""
     found, seen = [], set()
 
-    def add(kind, path, where):
+    def add(path, where):
         path = os.path.normpath(path)
         if path in seen:
             return
         seen.add(path)
-        found.append({"kind": kind, "path": path, "where": where})
+        found.append({"kind": "sqlite", "path": path, "where": where})
 
+    for path in _op8_sqlite_candidates():
+        add(path, "1Password 8 app data")
     for root in _op8_app_roots():
         stack = [(root, 0)]
         while stack:
             path, depth = stack.pop()
-            if depth > 8:
+            if depth > 4:
                 continue
             try:
                 entries = list(os.scandir(path))
             except OSError:
                 continue
-            names = {e.name for e in entries}
-            if any(n.lower().endswith((".log", ".ldb", ".sst"))
-                   for n in names):
-                add("leveldb", path, "1Password 8 app data")
-                continue
             for e in entries:
                 low = e.name.lower()
                 try:
-                    if e.is_dir(follow_symlinks=False) \
+                    if e.is_file(follow_symlinks=False) \
+                            and _is_sqlite_name(e.name):
+                        add(e.path, "1Password 8 app data")
+                    elif e.is_dir(follow_symlinks=False) \
                             and low not in SKIP_DIRS \
                             and not low.startswith("."):
                         stack.append((e.path, depth + 1))
@@ -1157,11 +894,14 @@ def find_mobile_stores():
                     continue
     return sorted(found, key=lambda s: s["path"])
 
+
 def mobile_targets_under(path):
     """Manual/--dir target: the path itself when it is a 1Password 8
-    store (LevelDB folder, JSON export folder or single JSON file), else
-    such stores nested inside it (shallow)."""
+    sqlite database, else such databases nested inside it (shallow)."""
     if os.path.isfile(path):
+        if _is_sqlite_name(os.path.basename(path)):
+            return [{"kind": "sqlite", "path": path,
+                     "where": "1Password 8 database"}]
         return None
     if not os.path.isdir(path):
         return None
@@ -1175,16 +915,16 @@ def mobile_targets_under(path):
             entries = list(os.scandir(cur))
         except OSError:
             continue
-        names = {e.name for e in entries}
-        if any(n.lower().endswith((".log", ".ldb", ".sst")) for n in names):
-            found.append({"kind": "leveldb", "path": cur,
-                          "where": "1Password 8 database"})
-            continue
         for e in entries:
             low = e.name.lower()
             try:
-                if e.is_dir(follow_symlinks=False) \
-                        and low not in SKIP_DIRS and not low.startswith("."):
+                if e.is_file(follow_symlinks=False) \
+                        and _is_sqlite_name(e.name):
+                    found.append({"kind": "sqlite", "path": e.path,
+                                  "where": "1Password 8 database"})
+                elif e.is_dir(follow_symlinks=False) \
+                        and low not in SKIP_DIRS \
+                        and not low.startswith("."):
                     stack.append((e.path, depth + 1))
             except OSError:
                 continue
@@ -1419,8 +1159,8 @@ def manual_pick_path():
         root.withdraw()
         root.attributes("-topmost", True)
         path = filedialog.askdirectory(
-            title="Select the 1Password folder (legacy vault, 1Password 8 "
-                  "app data or browser extension storage)")
+            title="Select the 1Password folder (legacy vault or the "
+                  "1Password 8 app data folder with 1password.sqlite)")
         root.destroy()
     except Exception:
         path = None
@@ -1580,49 +1320,58 @@ def _gcm_open(key, iv, data):
     return _gctr(rk, j0, ct)
 
 
-def _varint_bytes(value):
-    out = bytearray()
-    while True:
-        b = value & 0x7F
-        value >>= 7
-        if value:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            return bytes(out)
+def _build_test_sqlite(path, accounts_rows, keyset_rows):
+    """Synthetic 1Password 8 desktop sqlite with the verified schema.
+    accounts_rows: [(account_uuid, data_json_obj)]; keyset_rows:
+    [(account_id, uuid, data_json_obj)]. ids are 1..n in insert order."""
+    con = sqlite3.connect(path)
+    try:
+        con.execute("CREATE TABLE accounts ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "local_version INTEGER NOT NULL DEFAULT 0, "
+                    "data BLOB NOT NULL, "
+                    "account_uuid TEXT NOT NULL DEFAULT '')")
+        con.execute("CREATE TABLE account_objects ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "account_id INTEGER NOT NULL, "
+                    "uuid TEXT NOT NULL, "
+                    "object_type TEXT NOT NULL, "
+                    "local_version INTEGER NOT NULL DEFAULT 0, "
+                    "data BLOB NOT NULL, "
+                    "UNIQUE (account_id, uuid))")
+        for account_uuid, obj in accounts_rows:
+            con.execute("INSERT INTO accounts (account_uuid, data) "
+                        "VALUES (?, ?)",
+                        (account_uuid, json.dumps(obj).encode("utf-8")))
+        for account_id, uuid, obj in keyset_rows:
+            con.execute("INSERT INTO account_objects "
+                        "(account_id, uuid, object_type, data) "
+                        "VALUES (?, ?, 'keyset', ?)",
+                        (account_id, uuid,
+                         json.dumps(obj).encode("utf-8")))
+        con.commit()
+    finally:
+        con.close()
 
 
-def _write_log(path, entries):
-    """Synthetic LevelDB .log holding (key, value) WriteBatch entries."""
-    out = bytearray()
-    pos_block = 0
-    for key, value in entries:
-        batch = (bytes(8) + (1).to_bytes(4, "little")
-                 + b"\x01" + _varint_bytes(len(key)) + key
-                 + _varint_bytes(len(value)) + value)
-        if pos_block + 7 + len(batch) > LOG_BLOCK_SIZE:
-            out += b"\x00" * (LOG_BLOCK_SIZE - pos_block)
-            pos_block = 0
-        out += b"\x00\x00\x00\x00" + len(batch).to_bytes(2, "little") \
-            + b"\x01" + batch
-        pos_block += 7 + len(batch)
-    with open(path, "wb") as f:
-        f.write(bytes(out))
+def _st_account_json(secret_key=None):
+    """accounts.data JSON (snake_case) mirroring ST_M_ACCOUNT."""
+    return {"account_state": "A", "account_type": "I",
+            "team_name": "Test Account",
+            "sign_in_provider": {"type": "sk",
+                                 "secret_key": (secret_key
+                                                or ST_M_ACCOUNT["secretKey"])},
+            "sign_in_url": "https://my.1password.com/",
+            "user_email": ST_M_ACCOUNT["email"],
+            "user_uuid": ST_M_ACCOUNT["uuid"]}
 
 
-def _v8_ser(value):
-    """Minimal V8 value serializer for the record shapes the 1Password 8
-    stores keep (nested objects, strings, non-negative ints)."""
-    if isinstance(value, dict):
-        out = b"o"
-        for k, v in value.items():
-            kb = k.encode("utf-8")
-            out += b"\x22" + _varint_bytes(len(kb)) + kb + _v8_ser(v)
-        return out + b"{" + _varint_bytes(len(value))
-    if isinstance(value, int):
-        return b"I" + _varint_bytes(value << 1)  # zigzag for >= 0
-    vb = str(value).encode("utf-8")
-    return b"\x22" + _varint_bytes(len(vb)) + vb
+def _st_keyset_json(encrypted_by="mp", enc_as_string=True):
+    """account_objects keyset data JSON (snake_case) for ST_M_KEYSET."""
+    enc = dict(ST_M_KEYSET["encSymKey"])
+    return {"keyset_uuid": ST_M_KEYSET["uuid"], "sn": 1,
+            "encrypted_by": encrypted_by,
+            "enc_sym_key": json.dumps(enc) if enc_as_string else enc}
 
 
 # Synthetic fixtures, hand-computed against the module decode contracts:
@@ -1822,46 +1571,121 @@ def self_test():
                                [ST_M_KEYSET, ks2], n, "amb") == [] and n
     ST_M_KEYSET["account_id"] = 1
 
-    # --- end-to-end: synthetic IndexedDB LevelDB
+    # --- end-to-end: synthetic 1Password 8 desktop sqlite
     with tempfile.TemporaryDirectory() as td:
-        # synthetic Chromium IndexedDB LevelDB (.log WriteBatch holding
-        # V8-serialized account + keyset records)
-        db = os.path.join(td, "chrome-extension_x_0.indexeddb.leveldb")
-        os.mkdir(db)
-        account_rec = {"email": ST_M_ACCOUNT["email"],
-                       "secretKey": ST_M_ACCOUNT["secretKey"],
-                       "uuid": ST_M_ACCOUNT["uuid"]}
-        keyset_rec = {"uuid": ST_M_KEYSET["uuid"], "encryptedBy": "mp",
-                      "encSymKey": ST_M_KEYSET["encSymKey"]}
-        _write_log(os.path.join(db, "000003.log"), [
-            (b"_https://my.1password.com\x00\x01account",
-             b"\xff\x0f" + _v8_ser(account_rec)),
-            (b"_https://my.1password.com\x00\x01keyset",
-             b"\xff\x0f" + _v8_ser(keyset_rec)),
-        ])
-        res = scan_mobile_leveldb(db, "synthetic leveldb", [])
+        db = os.path.join(td, "1password.sqlite")
+        _build_test_sqlite(
+            db,
+            [(ST_M_ACCOUNT["uuid"], _st_account_json())],
+            [(1, ST_M_KEYSET["uuid"], _st_keyset_json())])
+        res = scan_mobile_sqlite(db, "synthetic sqlite", [])
+        assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
+        assert res["hashes"][0]["mode"] == MODE_MOBILEKEYCHAIN
+
+        # enc_sym_key as a nested dict (not a JSON string) works too
+        db2 = os.path.join(td, "dictform.sqlite")
+        _build_test_sqlite(
+            db2,
+            [(ST_M_ACCOUNT["uuid"], _st_account_json())],
+            [(1, ST_M_KEYSET["uuid"],
+              _st_keyset_json(enc_as_string=False))])
+        res = scan_mobile_sqlite(db2, "dict form", [])
         assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
 
-        # mobile_targets_under finds the store from the parent
-        nested = mobile_targets_under(td)
-        assert nested and len(nested) == 1, nested
+        # obfuscated Secret Key (80 hex + 'obfus') deobfuscates
+        raw = bytes(ord(c) ^ _OP8_SK_XOR_KEY[i]
+                    for i, c in enumerate(ST_M_ACCOUNT["secretKey"]))
+        db3 = os.path.join(td, "obfuscated.sqlite")
+        _build_test_sqlite(
+            db3,
+            [(ST_M_ACCOUNT["uuid"],
+              _st_account_json(secret_key=raw.hex() + "obfus"))],
+            [(1, ST_M_KEYSET["uuid"], _st_keyset_json())])
+        res = scan_mobile_sqlite(db3, "obfuscated", [])
+        assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
 
-        # empty directory -> note, no crash
-        empty = os.path.join(td, "emptydb")
-        os.mkdir(empty)
-        res = scan_mobile_leveldb(empty, "empty", [])
+        # no 'mp' keyset -> nothing crackable, clean note
+        db4 = os.path.join(td, "nomp.sqlite")
+        _build_test_sqlite(
+            db4,
+            [(ST_M_ACCOUNT["uuid"], _st_account_json())],
+            [(1, ST_M_KEYSET["uuid"], _st_keyset_json(
+                encrypted_by="someotherkeyset"))])
+        res = scan_mobile_sqlite(db4, "no mp", [])
         assert res["hashes"] == [] and res["note"]
 
-    print("self-test OK")
+        # mobile_targets_under: finds the file itself and inside a folder
+        direct = mobile_targets_under(db)
+        assert direct and direct[0]["kind"] == "sqlite" \
+            and direct[0]["path"] == db, direct
+        nested = mobile_targets_under(td)
+        assert nested and len(nested) == 4, nested
 
+        # wrong schema: valid sqlite, no accounts/account_objects tables
+        wrong = os.path.join(td, "wrong.sqlite")
+        con = sqlite3.connect(wrong)
+        con.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        con.commit()
+        con.close()
+        res = scan_mobile_sqlite(wrong, "wrong schema", [])
+        assert res["hashes"] == [] and res["note"]
+        assert "not a 1Password 8 database" in res["note"]
+
+        # junk bytes with a .sqlite name -> note, no crash
+        junk = os.path.join(td, "junk.sqlite")
+        with open(junk, "wb") as f:
+            f.write(os.urandom(2048))
+        res = scan_mobile_sqlite(junk, "junk", [])
+        assert res["hashes"] == [] and res["note"]
+
+        # empty file (0 bytes) -> sqlite opens it, schema missing -> note
+        emptyf = os.path.join(td, "empty.sqlite")
+        open(emptyf, "wb").close()
+        res = scan_mobile_sqlite(emptyf, "empty file", [])
+        assert res["hashes"] == [] and res["note"]
+
+        # locked database -> copy-first fallback still extracts
+        locked = os.path.join(td, "locked.sqlite")
+        _build_test_sqlite(
+            locked,
+            [(ST_M_ACCOUNT["uuid"], _st_account_json())],
+            [(1, ST_M_KEYSET["uuid"], _st_keyset_json())])
+        holder = sqlite3.connect(locked)
+        holder.execute("BEGIN EXCLUSIVE")
+        holder.execute("CREATE TABLE IF NOT EXISTS lockprobe (id INTEGER)")
+        try:
+            res = scan_mobile_sqlite(locked, "locked", [])
+        finally:
+            holder.rollback()
+            holder.close()
+        assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
+
+        # non-empty WAL sidecar -> copy-first path (db + -wal copied)
+        waldb = os.path.join(td, "wal.sqlite")
+        _build_test_sqlite(
+            waldb,
+            [(ST_M_ACCOUNT["uuid"], _st_account_json())],
+            [(1, ST_M_KEYSET["uuid"], _st_keyset_json())])
+        con = sqlite3.connect(waldb)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE IF NOT EXISTS walprobe (id INTEGER)")
+        con.execute("INSERT INTO walprobe (id) VALUES (1)")
+        con.commit()
+        try:
+            # the writer connection stays open so the WAL stays alive
+            assert _sqlite_has_live_wal(waldb)
+            res = scan_mobile_sqlite(waldb, "wal", [])
+        finally:
+            con.close()
+        assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
 
     print("self-test OK")
 def scan_target(target):
     """Dispatch one target by kind -> {'hashes','note'}."""
     kind = target.get("kind", "vault")
     notes = []
-    if kind == "leveldb":
-        return scan_mobile_leveldb(target["path"], target["where"], notes)
+    if kind == "sqlite":
+        return scan_mobile_sqlite(target["path"], target["where"], notes)
     return scan_vault(target["path"])
 
 
@@ -1876,9 +1700,10 @@ def main():
                     "from the 1Password 8 desktop app and legacy "
                     ".agilekeychain/.opvault vaults. Offline, read-only.")
     parser.add_argument("--dir", metavar="PATH",
-                        help="scan a specific vault folder or 1Password 8 "
-                             "storage folder (or a folder containing "
-                             "them) instead of the interactive menu")
+                        help="scan a specific vault folder, a "
+                             "1password.sqlite file, or a folder "
+                             "containing one instead of the interactive "
+                             "menu")
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected store without "
                              "prompting")
@@ -1928,9 +1753,10 @@ def main():
             if not targets:
                 print("No 1Password vaults or 1Password 8 storage "
                       "detected on this machine.")
-                print("If 1Password 8 is installed, its data was not "
+                print("If 1Password 8 is installed, its database was not "
                       "found in the usual places — run again and choose "
-                      "Manual to point at the app's data folder. Legacy "
+                      "Manual to point at the app's data folder or the "
+                      "1password.sqlite file. Legacy "
                       ".agilekeychain/.opvault backups are covered too.")
                 return 1
             options = [("Everything found", None)] + \
