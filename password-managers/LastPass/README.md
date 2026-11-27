@@ -1,4 +1,4 @@
-# <img height="28" alt="LastPass" src="https://upload.wikimedia.org/wikipedia/commons/7/71/LastPass_logo.svg" /> extractor
+# <img width="28" height="28" alt="lastpass_icon_146153" src="https://github.com/user-attachments/assets/bf73c407-22f6-4cd5-8e43-98128fd40e23" /> LastPass extractor
 
 Extracts the master-password verifier from the LastPass browser extension. Cracked with the stock hashcat mode and our custom module:
 
