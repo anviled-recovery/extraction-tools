@@ -1120,9 +1120,8 @@ def _op8_app_roots():
 
 
 def find_mobile_stores():
-    """-> [{'kind', 'path', 'where'}] 1Password 8 storage inside the
-    desktop app's data dirs: LevelDB stores and exported
-    accounts.json/keysets.json pairs."""
+    """-> [{'kind', 'path', 'where'}] 1Password 8 LevelDB storage
+    inside the desktop app's data dirs."""
     found, seen = [], set()
 
     def add(kind, path, where):
