@@ -1,6 +1,6 @@
-# <img width="28" height="28" alt="1Password" src="https://avatars.githubusercontent.com/u/38230737?v=4" /> 1Password extractor
+# <img width="28" height="28" alt="1Password" src="https://avatars.githubusercontent.com/u/38230737?v=4" /> 1Password desktop extractor
 
-Extracts password-verifier hashes from local 1Password data: legacy local vaults (`.agilekeychain` and `.opvault` folders) and **1Password 8** account data (the desktop app's local storage, the browser extension's storage, or an `accounts.json`/`keysets.json` export). Cracked with stock hashcat modes:
+Extracts password-verifier hashes from local 1Password data on this computer: the **1Password 8 desktop app**'s local storage or an `accounts.json`/`keysets.json` export (mode 31800), plus legacy local vaults (`.agilekeychain` → mode 6600 and `.opvault` → mode 8200 folders, e.g. old backups). Cracked with stock hashcat modes:
 
 | Mode | Format | Meaning |
 | --- | --- | --- |
@@ -8,7 +8,9 @@ Extracts password-verifier hashes from local 1Password data: legacy local vaults
 | `8200` | `<hmac hex64>:<salt hex32>:<iterations>:<data hex>` | **Verifier**: PBKDF2-HMAC-SHA512 + HMAC-SHA256 over the OPVault master key blob |
 | `31800` | `$mobilekeychain$<email>$<salt hex64>$<key hex64>$<iterations>$<iv hex>$<data hex>$<tag hex32>` | **Verifier**: 1Password 8 two-secret key derivation — PBKDF2-HMAC-SHA256 + AES-256-GCM against the account's wrapped symmetric key |
 
-**Note on 1Password 8:** version 8 keeps the vault itself in the cloud, but the app and the browser extension cache the account's *keyset* locally — and the keyset's password-wrapped symmetric key is exactly what verifies your master password. That is what this extractor emits. Your stored logins, notes and cards stay encrypted regardless: the hash line only ever contains the *wrapped key*, never vault items.
+**Note on 1Password 8:** version 8 keeps the vault itself in the cloud, but the app caches the account's *keyset* locally — and the keyset's password-wrapped symmetric key is exactly what verifies your master password. That is what this extractor emits. Your stored logins, notes and cards stay encrypted regardless: the hash line only ever contains the *wrapped key*, never vault items.
+
+For 1Password **in the browser** (the extension's storage in a browser profile), use the sibling **Extension** extractor instead.
 
 ## How 1Password protects your vault
 
@@ -22,9 +24,9 @@ All hash lines are safe to share with us: they can confirm a guessed password bu
 
 ## What it does
 
-- **1Password 8**: auto-detects the desktop app's data folders (Windows, macOS, Linux), the 1Password browser extension's storage in Chromium profiles (Chrome, Edge, Brave, Vivaldi, Opera, Yandex), and `accounts.json`/`keysets.json` export folders. Emits one line per account, labeled `[Mode] 31800`.
+- **1Password 8**: auto-detects the desktop app's data folders (Windows, macOS, Linux) and `accounts.json`/`keysets.json` export folders. Emits one line per account, labeled `[Mode] 31800`.
 - **Legacy vaults**: scans your home folder, Documents, Desktop, Dropbox, OneDrive, iCloud and the old 1Password app folders for directories ending in `.agilekeychain` / `.opvault`, plus vault paths remembered in 1Password settings files. Emits one line per master key, labeled `[Mode] 6600` or `[Mode] 8200`.
-- Interactive menu: no command-line knowledge needed. Reads everything **read-only** (locked browser/app files are copied to a temp folder first), works fully offline and transmits nothing.
+- Interactive menu: no command-line knowledge needed. Reads everything **read-only** (locked app files are copied to a temp folder first), works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 
 ## Requirements
@@ -47,16 +49,16 @@ All hash lines are safe to share with us: they can confirm a guessed password bu
      Manual
    ```
 
-3. **Auto**: the extractor lists everything it found (legacy vaults, 1Password 8 app/extension storage). **Manual**: a folder-selection window opens — pick a `.agilekeychain` / `.opvault` folder, the 1Password 8 app data folder, the browser extension's storage folder, or a folder with `accounts.json` + `keysets.json` (e.g. on a backup drive).
-4. The hash line(s) are saved to `1password-hash.txt` next to the script and labeled with their `[Mode]`.
-5. Copy the hash line into the **Hash:** field of the [password manager recovery inquiry](../../inquiries/password-manager-recovery.md) template.
+3. **Auto**: the extractor lists everything it found (legacy vaults, 1Password 8 app storage). **Manual**: a folder-selection window opens — pick a `.agilekeychain` / `.opvault` folder, the 1Password 8 app data folder, or a folder with `accounts.json` + `keysets.json` (e.g. on a backup drive).
+4. The hash line(s) are saved to `1password-desktop-hash.txt` next to the script and labeled with their `[Mode]`.
+5. Copy the hash line into the **Hash:** field of the [password manager recovery inquiry](../../../inquiries/password-manager-recovery.md) template.
 
 ## Troubleshooting
 
-- **"No 1Password vaults or 1Password 8 storage detected on this machine."** — no legacy vault and no 1Password 8 data was found in the usual places. If you have an old vault, an export, or a browser profile on another disk or backup, run again and choose **Manual**.
+- **"No 1Password vaults or 1Password 8 storage detected on this machine."** — no legacy vault and no 1Password 8 app data was found in the usual places. If you have an old vault or an export on another disk or backup, run again and choose **Manual**.
 - **"no 1Password vault or 1Password 8 storage found at …"** — the selected folder is neither a legacy vault nor 1Password 8 storage. Pick the folder whose name ends in `.agilekeychain`/`.opvault`, the app's data folder, or an export folder holding `accounts.json` + `keysets.json`.
 - **"no keyset encrypted by the account password (encryptedBy=mp) found"** — the storage was read, but the password-wrapped keyset is not in it (e.g. only device-key records). Contact us — we will guide you through a manual extraction.
-- **"could not copy … — close the app/browser and run again"** — 1Password or the browser has the storage locked. Quit it completely and run again.
+- **"could not copy … — close the app/browser and run again"** — 1Password has the storage locked. Quit it completely and run again.
 - **"the master key does not start with opdata01"** / **"unexpected blob"** — the vault file is damaged or from an unknown generation. Contact us — we will guide you through a manual extraction.
 
 ## Support flags

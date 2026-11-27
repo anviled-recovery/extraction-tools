@@ -1,38 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""1Password extractor — emits stock hashcat lines for legacy local vaults.
+"""1Password browser-extension extractor (1Password 8, mode 31800).
 
-AgileKeychain (*.agilekeychain, mode 6600): the master key lives in
-data/default/encryptionKeys.js; each entry's "data" is base64 of an
-OpenSSL blob "Salted__" + 8-byte salt + 1040-byte ciphertext, encrypted
-with PBKDF2-HMAC-SHA1 (entry "iterations") -> AES-128-CBC. Emitted line
-(module_06600 decode contract):
-
-  <iterations>:<salt hex16>:<ciphertext hex2080>
-
-OPVault (*.opvault, mode 8200): default/profile.js holds "salt" (base64,
-16 bytes), "iterations" (PBKDF2-HMAC-SHA512) and "masterKey", a base64
-opdata01 blob whose last 32 bytes are an HMAC-SHA256 over the rest — the
-blob alone verifies the password. Emitted line (module_08200 contract):
-
-  <hmac hex64>:<salt hex32>:<iterations>:<opdata01-without-hmac hex>
-
-1Password 8 (mode 31800, "mobilekeychain"): the account's keyset holds
-encSymKey = {alg "PBES2g-HS256", p2c iterations, p2s salt, iv, data}
-where data = AES-256-GCM ciphertext || 16-byte tag of the account's
-symmetric key (a JWK), encrypted under the Master Unlock Key. The MUK is
-the XOR of PBKDF2-HMAC-SHA256(password, HKDF(p2s, email, alg), p2c) and
-HKDF(Secret Key secret, account id, "A3") — the two-secret key
-derivation (2SKD). The account + keyset material is cached locally by
-the 1Password 8 desktop app and by the browser extension (Chromium
-IndexedDB LevelDB), and shows up in exports as accounts.json +
-keysets.json. Emitted line (module_31800 decode contract):
-
-  $mobilekeychain$<email>$<hkdf salt hex64>$<hkdf key hex64>$<iterations>
-  $<iv hex24-32>$<ciphertext hex16-4096>$<tag hex32>
-
-Only the wrapped symmetric key is emitted — vault items stay encrypted
-under it and are never read.
+Reads the 1Password extension's IndexedDB in Chromium browser profiles,
+rebuilds the account keyset and emits $mobilekeychain$ lines (stock
+hashcat mode 31800). Offline, read-only. For the desktop app and legacy
+.agilekeychain/.opvault vaults use the Desktop extractor instead.
 """
 
 import argparse
@@ -49,10 +22,8 @@ import sys
 import tempfile
 import threading
 
-MODE_AGILEKEYCHAIN = 6600
-MODE_OPVAULT = 8200
 MODE_MOBILEKEYCHAIN = 31800
-OUTPUT_NAME = "1password-hash.txt"
+OUTPUT_NAME = "1password-extension-hash.txt"
 
 # 1Password 8 browser extension ids (Chromium). The current companion
 # extension and the legacy "desktop app required" one.
@@ -75,26 +46,6 @@ SKIP_DIRS = {
     "temp", "tmp", "crashpad", "node_modules", "$recycle.bin",
     "system volume information",
 }
-
-AGILE_MAGIC = b"Salted__"
-AGILE_BLOB_LEN = 8 + 8 + 1040          # magic + salt + ciphertext
-OPDATA_MAGIC = b"opdata01"
-OPDATA_LEN_MIN = 8 + 8 + 16 + 16 + 32  # magic + plen + iv + 1 block + hmac
-OPDATA_DATA_MAX = 1024                 # module_08200: data token <= 2048 hex
-
-
-# ------------------------------------------------------------------ hashing
-
-def format_agilekeychain(iterations, salt, ciphertext):
-    """<iterations>:<salt hex16>:<cipher hex2080> (hashcat mode 6600)."""
-    return "%d:%s:%s" % (iterations, salt.hex(), ciphertext.hex())
-
-
-def format_opvault(hmac_part, salt, iterations, data):
-    """<hmac hex64>:<salt hex32>:<iterations>:<data hex> (mode 8200)."""
-    return "%s:%s:%d:%s" % (hmac_part.hex(), salt.hex(), iterations,
-                            data.hex())
-
 
 # ------------------------------------------------- 1Password 8 (mode 31800)
 
@@ -308,6 +259,28 @@ def _json_any(text):
     except ValueError:
         return None
     return obj if isinstance(obj, (dict, list)) else None
+
+
+def _json_object(text):
+    """Parse a .js file that holds a JSON object, tolerating a leading
+    'var name =' wrapper. -> dict or None."""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end < start:
+        return None
+    try:
+        obj = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def scan_mobile_json(path, notes):
@@ -593,7 +566,6 @@ def copy_to_temp(src_dir, dst):
                 failures.append(os.path.join(rel, name))
     return failures
 
-
 # -------------------------------------------- V8-serialized record carving
 # The 1Password 8 app and its browser extension keep the account record
 # (email + Secret Key) and the keyset records (encSymKey{alg,p2c,p2s,iv,
@@ -767,339 +739,6 @@ def scan_mobile_leveldb(db_dir, where, notes):
         note = "%s; %s" % (note, n2) if note else n2
     return {"hashes": found, "note": note}
 
-
-# ---------------------------------------------------------------- extraction
-
-def _json_object(text):
-    """Parse a .js file that holds a JSON object, tolerating a leading
-    'var name =' wrapper. -> dict or None."""
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end < start:
-        return None
-    try:
-        obj = json.loads(text[start:end + 1])
-    except ValueError:
-        return None
-    return obj if isinstance(obj, dict) else None
-
-
-def _read_text(path):
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
-    except OSError:
-        return None
-
-
-def parse_agilekeychain(keys_obj, notes):
-    """encryptionKeys.js object -> [(hash_line, label)]."""
-    entries = keys_obj.get("list")
-    if not isinstance(entries, list):
-        notes.append("encryptionKeys.js has no key list")
-        return []
-    out = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        level = entry.get("level") or entry.get("identifier") or "key"
-        data_b64 = entry.get("data")
-        iterations = entry.get("iterations")
-        if not isinstance(data_b64, str) or not isinstance(iterations, int):
-            notes.append("key entry %s misses data/iterations - skipped"
-                         % level)
-            continue
-        if iterations < 1:
-            notes.append("key entry %s has no usable iteration count - "
-                         "skipped" % level)
-            continue
-        try:
-            blob = base64.b64decode(data_b64, validate=True)
-        except (binascii.Error, ValueError):
-            notes.append("key entry %s: data is not valid base64 - skipped"
-                         % level)
-            continue
-        if len(blob) != AGILE_BLOB_LEN or blob[:8] != AGILE_MAGIC:
-            notes.append("key entry %s: unexpected blob (%d bytes, no "
-                         "Salted__ header) - skipped" % (level, len(blob)))
-            continue
-        salt, ciphertext = blob[8:16], blob[16:]
-        out.append((format_agilekeychain(iterations, salt, ciphertext),
-                    "AgileKeychain master key (%s, %d iterations)"
-                    % (level, iterations)))
-    return out
-
-
-def parse_opvault_profile(profile, notes):
-    """profile.js object -> [(hash_line, label)]."""
-    missing = [k for k in ("salt", "masterKey", "iterations")
-               if k not in profile]
-    if missing:
-        notes.append("profile.js misses %s" % ", ".join(missing))
-        return []
-    try:
-        salt = base64.b64decode(profile["salt"], validate=True)
-        blob = base64.b64decode(profile["masterKey"], validate=True)
-        iterations = int(profile["iterations"])
-    except (binascii.Error, ValueError, TypeError):
-        notes.append("profile.js fields are malformed (bad base64 or "
-                     "iteration count)")
-        return []
-    if len(salt) != 16:
-        notes.append("the salt is %d bytes, mode 8200 needs 16"
-                     % len(salt))
-        return []
-    if iterations < 1:
-        notes.append("the iteration count is unusable")
-        return []
-    if blob[:8] != OPDATA_MAGIC:
-        notes.append("the master key does not start with opdata01 - "
-                     "unknown vault format")
-        return []
-    if len(blob) < OPDATA_LEN_MIN or (len(blob) - 32) % 16 != 0:
-        notes.append("the master key blob has an unexpected size (%d "
-                     "bytes)" % len(blob))
-        return []
-    data = blob[:-32]
-    if len(data) > OPDATA_DATA_MAX:
-        notes.append("the master key blob is too large for hashcat mode "
-                     "8200 (%d bytes)" % len(blob))
-        return []
-    label = "OPVault master key (%s, %d iterations)" % (
-        profile.get("profileName") or profile.get("uuid") or "profile",
-        iterations)
-    return [(format_opvault(blob[-32:], salt, iterations, data), label)]
-
-
-def vault_kind(path):
-    """-> 'agile' | 'opvault' | None for a vault folder (or loose file)."""
-    if os.path.isfile(path):
-        name = os.path.basename(path)
-        if name == "encryptionKeys.js":
-            return "agile"
-        if name == "profile.js":
-            return "opvault"
-        return None
-    if not os.path.isdir(path):
-        return None
-    if os.path.isfile(os.path.join(path, "data", "default",
-                                   "encryptionKeys.js")) \
-            or os.path.isfile(os.path.join(path, "encryptionKeys.js")):
-        return "agile"
-    if os.path.isfile(os.path.join(path, "default", "profile.js")) \
-            or os.path.isfile(os.path.join(path, "profile.js")):
-        return "opvault"
-    return None
-
-
-def _first_existing(path, candidates):
-    for rel in candidates:
-        c = os.path.join(path, rel)
-        if os.path.isfile(c):
-            return c
-    return None
-
-
-def scan_vault(path):
-    """Scan one vault folder (or a direct .js file). -> {'hashes', 'note'}.
-    Read-only: the small .js files are only read, never written."""
-    kind = vault_kind(path)
-    found, notes = [], []
-    if kind == "agile":
-        f = path if os.path.isfile(path) else _first_existing(path, [
-            os.path.join("data", "default", "encryptionKeys.js"),
-            "encryptionKeys.js"])
-        obj = _json_object(_read_text(f) or "")
-        if obj is None:
-            notes.append("%s: encryptionKeys.js is not readable JSON" % f)
-        else:
-            for line, label in parse_agilekeychain(obj, notes):
-                found.append({"hash": line, "mode": MODE_AGILEKEYCHAIN,
-                              "where": label})
-    elif kind == "opvault":
-        f = path if os.path.isfile(path) else _first_existing(path, [
-            os.path.join("default", "profile.js"), "profile.js"])
-        obj = _json_object(_read_text(f) or "")
-        if obj is None:
-            notes.append("%s: profile.js is not readable JSON" % f)
-        else:
-            for line, label in parse_opvault_profile(obj, notes):
-                found.append({"hash": line, "mode": MODE_OPVAULT,
-                              "where": label})
-    note = None
-    if not found and not notes:
-        note = ("%s: no 1Password vault found (no .agilekeychain or "
-                ".opvault structure here)" % path)
-    for n2 in notes:
-        note = "%s; %s" % (note, n2) if note else n2
-    return {"hashes": found, "note": note}
-
-
-# ---------------------------------------------------------------- discovery
-
-def _candidate_roots():
-    """Directories worth walking for *.agilekeychain / *.opvault folders."""
-    system = platform.system()
-    home = os.path.expanduser("~")
-    roots = [home,
-             os.path.join(home, "Documents"),
-             os.path.join(home, "Desktop"),
-             os.path.join(home, "Dropbox")]
-    for env in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer"):
-        if os.environ.get(env):
-            roots.append(os.environ[env])
-    try:
-        for e in os.scandir(home):
-            if e.is_dir(follow_symlinks=False) \
-                    and e.name.lower().startswith(("onedrive", "dropbox")):
-                roots.append(e.path)
-    except OSError:
-        pass
-    if system == "Windows":
-        la = os.environ.get("LOCALAPPDATA",
-                            os.path.join(home, "AppData", "Local"))
-        ra = os.environ.get("APPDATA",
-                            os.path.join(home, "AppData", "Roaming"))
-        roots += [os.path.join(la, "1Password"), os.path.join(ra, "1Password")]
-    elif system == "Darwin":
-        lib = os.path.join(home, "Library")
-        asup = os.path.join(lib, "Application Support")
-        try:
-            for e in os.scandir(asup):
-                if e.is_dir(follow_symlinks=False) \
-                        and e.name.lower().startswith("1password"):
-                    roots.append(e.path)
-        except OSError:
-            pass
-        gc = os.path.join(lib, "Group Containers")
-        try:
-            for e in os.scandir(gc):
-                if e.is_dir(follow_symlinks=False) \
-                        and ("1password" in e.name.lower()
-                             or "agilebits" in e.name.lower()):
-                    roots.append(e.path)
-        except OSError:
-            pass
-        roots.append(os.path.join(lib, "Mobile Documents"))
-    else:
-        roots.append(os.path.join(home, ".1password"))
-    out, seen = [], set()
-    for r in roots:
-        r = os.path.normpath(r)
-        if r not in seen and os.path.isdir(r):
-            seen.add(r)
-            out.append(r)
-    return out
-
-
-def _trace_paths():
-    """Vault paths referenced from 1Password settings files (recent-file
-    traces). Any JSON string ending in .agilekeychain/.opvault counts."""
-    out = []
-    for root in _candidate_roots():
-        if os.path.basename(root).lower() != "1password":
-            continue
-        for dirpath, _dirs, files in os.walk(root):
-            if dirpath.count(os.sep) - root.count(os.sep) > 3:
-                continue
-            for name in files:
-                if not name.endswith(".json"):
-                    continue
-                obj = _json_object(_read_text(os.path.join(dirpath, name))
-                                   or "")
-                if obj is None:
-                    continue
-                stack = [obj]
-                while stack:
-                    cur = stack.pop()
-                    if isinstance(cur, dict):
-                        stack.extend(cur.values())
-                    elif isinstance(cur, list):
-                        stack.extend(cur)
-                    elif isinstance(cur, str) and cur.lower().endswith(
-                            (".agilekeychain", ".opvault")) \
-                            and os.path.isdir(cur):
-                        out.append(cur)
-    return out
-
-
-def find_vaults():
-    """-> [{'path', 'where'}] vault folders detected on this machine."""
-    found, seen = [], set()
-
-    def add(path, where):
-        path = os.path.normpath(path)
-        if path in seen:
-            return
-        kind = vault_kind(path)
-        if kind is None:
-            return
-        seen.add(path)
-        found.append({"path": path,
-                      "where": "%s (%s)" % (
-                          "AgileKeychain" if kind == "agile" else "OPVault",
-                          where)})
-
-    for path in _trace_paths():
-        add(path, "referenced by 1Password settings")
-    for root in _candidate_roots():
-        stack = [(root, 0)]
-        while stack:
-            path, depth = stack.pop()
-            if depth > MAX_DEPTH:
-                continue
-            try:
-                with os.scandir(path) as it:
-                    for entry in it:
-                        low = entry.name.lower()
-                        if low.endswith((".agilekeychain", ".opvault")):
-                            add(entry.path, entry.name)
-                            continue
-                        try:
-                            if not entry.is_dir(follow_symlinks=False):
-                                continue
-                        except OSError:
-                            continue
-                        if low not in SKIP_DIRS and not low.startswith("."):
-                            stack.append((entry.path, depth + 1))
-            except OSError:
-                continue
-    return sorted(found, key=lambda s: s["path"])
-
-
-def vaults_under(path):
-    """Manual/--dir target: the path itself if it is a vault, else vaults
-    nested inside it (shallow)."""
-    if vault_kind(path) is not None:
-        return [{"path": path, "where": os.path.basename(path)}]
-    if not os.path.isdir(path):
-        return None
-    found = []
-    stack = [(path, 0)]
-    while stack:
-        cur, depth = stack.pop()
-        if depth >= 4:
-            continue
-        try:
-            with os.scandir(cur) as it:
-                for entry in it:
-                    low = entry.name.lower()
-                    if low.endswith((".agilekeychain", ".opvault")) \
-                            and vault_kind(entry.path) is not None:
-                        found.append({"path": entry.path, "where": low})
-                    else:
-                        try:
-                            if entry.is_dir(follow_symlinks=False) \
-                                    and low not in SKIP_DIRS \
-                                    and not low.startswith("."):
-                                stack.append((entry.path, depth + 1))
-                        except OSError:
-                            continue
-        except OSError:
-            continue
-    return found or None
-
-
 # -------------------------------------------------- 1Password 8 discovery
 
 BROWSER_LABELS = {
@@ -1142,39 +781,10 @@ def _looks_like_leveldb(path):
         return False
 
 
-def _op8_app_roots():
-    """1Password 8 desktop app data directories, per platform."""
-    system = platform.system()
-    home = os.path.expanduser("~")
-    roots = []
-    if system == "Windows":
-        la = os.environ.get("LOCALAPPDATA",
-                            os.path.join(home, "AppData", "Local"))
-        ra = os.environ.get("APPDATA",
-                            os.path.join(home, "AppData", "Roaming"))
-        roots += [os.path.join(ra, "1Password"),
-                  os.path.join(la, "1Password")]
-    elif system == "Darwin":
-        lib = os.path.join(home, "Library")
-        roots.append(os.path.join(lib, "Application Support", "1Password"))
-        gc = os.path.join(lib, "Group Containers")
-        try:
-            for e in os.scandir(gc):
-                if e.is_dir(follow_symlinks=False) \
-                        and "1password" in e.name.lower():
-                    roots.append(e.path)
-        except OSError:
-            pass
-    else:
-        roots.append(os.path.join(home, ".config", "1Password"))
-    return [r for r in roots if os.path.isdir(r)]
-
 
 def find_mobile_stores():
-    """-> [{'kind', 'path', 'where'}] 1Password 8 storage on this machine:
-    the browser extension's IndexedDB LevelDB (Chromium profiles), any
-    LevelDB store inside the desktop app's data dirs, and exported
-    accounts.json/keysets.json pairs."""
+    """-> [{'kind', 'path', 'where'}] the 1Password extension's IndexedDB
+    LevelDB inside Chromium browser profiles."""
     found, seen = [], set()
 
     def add(kind, path, where):
@@ -1184,36 +794,6 @@ def find_mobile_stores():
         seen.add(path)
         found.append({"kind": kind, "path": path, "where": where})
 
-    # 1Password app dirs: LevelDB stores + exported JSON pairs
-    for root in _op8_app_roots():
-        stack = [(root, 0)]
-        while stack:
-            path, depth = stack.pop()
-            if depth > 8:
-                continue
-            try:
-                entries = list(os.scandir(path))
-            except OSError:
-                continue
-            names = {e.name for e in entries}
-            if OP8_JSON_ACCOUNTS in names and OP8_JSON_KEYSETS in names:
-                add("json", path, "1Password 8 export")
-                continue
-            if any(n.lower().endswith((".log", ".ldb", ".sst"))
-                   for n in names):
-                add("leveldb", path, "1Password 8 app data")
-                continue
-            for e in entries:
-                low = e.name.lower()
-                try:
-                    if e.is_dir(follow_symlinks=False) \
-                            and low not in SKIP_DIRS \
-                            and not low.startswith("."):
-                        stack.append((e.path, depth + 1))
-                except OSError:
-                    continue
-
-    # Chromium browser profiles: the extension's IndexedDB LevelDB
     home = os.path.expanduser("~")
     system = platform.system()
     if system == "Windows":
@@ -1238,9 +818,7 @@ def find_mobile_stores():
             try:
                 with os.scandir(path) as it:
                     for entry in it:
-                        if entry.name in OP8_IDB_DIRNAMES \
-                                and os.path.basename(path) == IDB_PARENT \
-                                and _looks_like_leveldb(entry.path):
+                        if entry.name in OP8_IDB_DIRNAMES                                 and os.path.basename(path) == IDB_PARENT                                 and _looks_like_leveldb(entry.path):
                             browser = _store_label(entry.path) \
                                 or "Chromium browser"
                             profile = os.path.basename(
@@ -1260,7 +838,6 @@ def find_mobile_stores():
             except OSError:
                 continue
     return sorted(found, key=lambda s: s["path"])
-
 
 def mobile_targets_under(path):
     """Manual/--dir target: the path itself when it is a 1Password 8
@@ -1807,80 +1384,6 @@ ST_M_LINE = (
 
 
 def self_test():
-    # --- AgileKeychain record parsing -> the hand-computed mode-6600 line
-    blob = AGILE_MAGIC + ST_A_SALT + ST_A_CT
-    keys = {"list": [
-        {"data": base64.b64encode(blob).decode(), "identifier": "A" * 32,
-         "iterations": ST_A_ITER, "level": "SL5", "validation": "x"},
-        {"data": "!!!not-base64!!!", "iterations": 1000, "level": "SL3"},
-    ], "version": 3}
-    notes = []
-    out = parse_agilekeychain(keys, notes)
-    assert len(out) == 1 and out[0][0] == ST_A_LINE, out
-    assert notes  # the malformed SL3 entry produced a note
-    assert len(ST_A_LINE.split(":")) == 3
-    assert len(ST_A_LINE.split(":")[1]) == 16
-    assert len(ST_A_LINE.split(":")[2]) == 2080
-
-    # junk: missing list, wrong blob size, zero iterations
-    assert parse_agilekeychain({}, []) == []
-    bad = {"list": [{"data": base64.b64encode(blob[:-16]).decode(),
-                     "iterations": 1000}]}
-    assert parse_agilekeychain(bad, []) == []
-    bad2 = {"list": [{"data": base64.b64encode(blob).decode(),
-                      "iterations": 0}]}
-    assert parse_agilekeychain(bad2, []) == []
-
-    # --- OPVault record parsing -> the hand-computed mode-8200 line
-    profile = {"salt": base64.b64encode(ST_O_SALT).decode(),
-               "iterations": ST_O_ITER,
-               "masterKey": base64.b64encode(ST_O_BLOB).decode(),
-               "overviewKey": "e30=", "uuid": "UUID", "profileName": "T"}
-    notes = []
-    out = parse_opvault_profile(profile, notes)
-    assert len(out) == 1 and out[0][0] == ST_O_LINE, out
-    parts = ST_O_LINE.split(":")
-    assert len(parts) == 4 and len(parts[0]) == 64 and len(parts[1]) == 32
-    assert 2 <= len(parts[3]) <= 2048
-
-    # junk: missing fields, wrong magic, odd block count
-    assert parse_opvault_profile({"salt": "e30="}, []) == []
-    badblob = b"notmagic" + ST_O_BLOB[8:]
-    badp = dict(profile, masterKey=base64.b64encode(badblob).decode())
-    assert parse_opvault_profile(badp, []) == []
-    badblob2 = ST_O_BLOB[:-33]  # (len-32) not a multiple of 16
-    badp2 = dict(profile, masterKey=base64.b64encode(badblob2).decode())
-    assert parse_opvault_profile(badp2, []) == []
-
-    # --- end-to-end through synthetic vault folders on disk
-    with tempfile.TemporaryDirectory() as td:
-        agile = os.path.join(td, "Old Backup.agilekeychain")
-        os.makedirs(os.path.join(agile, "data", "default"))
-        with open(os.path.join(agile, "data", "default",
-                               "encryptionKeys.js"), "w") as f:
-            f.write(json.dumps(keys))
-        res = scan_vault(agile)
-        assert [h["hash"] for h in res["hashes"]] == [ST_A_LINE], res
-        assert res["hashes"][0]["mode"] == MODE_AGILEKEYCHAIN
-
-        opv = os.path.join(td, "Primary.opvault")
-        os.makedirs(os.path.join(opv, "default"))
-        with open(os.path.join(opv, "default", "profile.js"), "w") as f:
-            f.write("var profile=" + json.dumps(profile) + ";")
-        res = scan_vault(opv)
-        assert [h["hash"] for h in res["hashes"]] == [ST_O_LINE], res
-        assert res["hashes"][0]["mode"] == MODE_OPVAULT
-
-        # vaults_under finds both from the parent
-        nested = vaults_under(td)
-        assert nested and len(nested) == 2, nested
-
-        # empty directory -> note, no crash
-        empty = os.path.join(td, "empty")
-        os.mkdir(empty)
-        res = scan_vault(empty)
-        assert res["hashes"] == [] and res["note"]
-
     # --- 1Password 8 record parsing -> the hand-computed 31800 line
     notes = []
     out = scan_mobile_records([ST_M_ACCOUNT], [ST_M_KEYSET], notes,
@@ -1993,8 +1496,7 @@ def self_test():
     print("self-test OK")
 
 
-# ---------------------------------------------------------------- main
-
+    print("self-test OK")
 def scan_target(target):
     """Dispatch one target by kind -> {'hashes','note'}."""
     kind = target.get("kind", "vault")
@@ -2013,16 +1515,15 @@ def main():
         pass
 
     parser = argparse.ArgumentParser(
-        description="Extract stock hashcat lines (modes 6600/8200/31800) "
-                    "from local 1Password vaults and 1Password 8 app / "
-                    "browser-extension data. Offline, read-only.")
+        description="Extract stock hashcat lines (mode 31800) from the "
+                    "1Password browser extension's IndexedDB. Offline, "
+                    "read-only.")
     parser.add_argument("--dir", metavar="PATH",
-                        help="scan a specific vault folder, 1Password 8 "
-                             "storage folder or JSON export (or a folder "
-                             "containing them) instead of the "
-                             "interactive menu")
+                        help="scan a specific extension IndexedDB folder "
+                             "(or a browser profile folder) instead of "
+                             "the interactive menu")
     parser.add_argument("--all", action="store_true",
-                        help="extract from every detected store without "
+                        help="extract from every detected profile without "
                              "prompting")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
@@ -2037,17 +1538,16 @@ def main():
 
     targets = None
     if args.dir:
-        targets = (vaults_under(args.dir) or []) \
-                  + (mobile_targets_under(args.dir) or []) or None
+        targets = mobile_targets_under(args.dir)
         if targets is None:
-            print("error: no 1Password vault or 1Password 8 storage found "
-                  "at %s" % args.dir, file=sys.stderr)
+            print("error: no 1Password 8 extension storage found at %s"
+                  % args.dir, file=sys.stderr)
             return 1
     elif args.all:
-        targets = find_vaults() + find_mobile_stores()
+        targets = find_mobile_stores()
         if not targets:
-            print("No 1Password vaults or 1Password 8 storage detected on "
-                  "this machine.")
+            print("No 1Password extension storage detected on this "
+                  "machine.")
             return 1
     else:
         mode = arrow_select("Select mode:", [
@@ -2059,23 +1559,20 @@ def main():
             if not path:
                 print("No folder selected.")
                 return 1
-            targets = (vaults_under(path) or []) \
-                      + (mobile_targets_under(path) or []) or None
+            targets = mobile_targets_under(path)
             if targets is None:
-                print("error: no 1Password vault or 1Password 8 storage "
-                      "found at %s" % path, file=sys.stderr)
+                print("error: no 1Password 8 extension storage found at "
+                      "%s" % path, file=sys.stderr)
                 return 1
         else:
-            targets = find_vaults() + find_mobile_stores()
+            targets = find_mobile_stores()
             if not targets:
-                print("No 1Password vaults or 1Password 8 storage "
-                      "detected on this machine.")
-                print("If 1Password 8 is installed, its data was not "
-                      "found in the usual places — run again and choose "
-                      "Manual to point at the app's data folder, the "
-                      "browser profile, or an accounts.json/keysets.json "
-                      "export. Legacy .agilekeychain/.opvault backups "
-                      "are covered too.")
+                print("No 1Password extension storage detected on this "
+                      "machine.")
+                print("If the extension is installed, its IndexedDB was "
+                      "not found in the usual places — run again and "
+                      "choose Manual to point at the browser profile or "
+                      "the extension's IndexedDB folder.")
                 return 1
             options = [("Everything found", None)] + \
                       [("%s — %s" % (s.get("where") or s["path"],
