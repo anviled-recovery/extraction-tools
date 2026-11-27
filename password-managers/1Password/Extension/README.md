@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="1Password" src="https://avatars.githubusercontent.com/u/38230737?v=4" /> 1Password extension extractor
+# <img width="28" height="28" alt="1Password_icon(2)" src="https://github.com/user-attachments/assets/667981dd-6eff-46ac-b343-c14933458327" /> 1Password Extension extractor
 
 Extracts the master-password verifier from the **1Password 8 browser extension** (Chrome, Edge, Brave, Vivaldi, Opera, Yandex and other Chromium browsers): it reads the extension's IndexedDB in your browser profile, rebuilds the account keyset and emits one hash line per account. Cracked with the stock hashcat mode:
 
