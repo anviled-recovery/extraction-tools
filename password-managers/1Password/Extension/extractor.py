@@ -36,8 +36,6 @@ OP8_IDB_DIRNAMES = tuple(
     for eid in OP8_EXTENSION_IDS)
 IDB_PARENT = "IndexedDB"
 STORE_MAX_DEPTH = 6
-OP8_JSON_ACCOUNTS = "accounts.json"
-OP8_JSON_KEYSETS = "keysets.json"
 
 MAX_DEPTH = 5
 SKIP_DIRS = {
@@ -281,48 +279,6 @@ def _read_text(path):
             return f.read()
     except OSError:
         return None
-
-
-def scan_mobile_json(path, notes):
-    """A folder with accounts.json / keysets.json (1Password exports),
-    or one JSON file holding both lists. -> {'hashes', 'note'}."""
-    accounts, keysets = [], []
-    if os.path.isfile(path):
-        obj = _json_any(_read_text(path) or "")
-        if isinstance(obj, dict):
-            if isinstance(obj.get("accounts"), list):
-                accounts = obj["accounts"]
-            if isinstance(obj.get("keysets"), list):
-                keysets = obj["keysets"]
-            if not accounts and isinstance(obj.get("email"), str):
-                accounts = [obj]
-        elif isinstance(obj, list):
-            for item in obj:
-                if isinstance(item, dict) and "encSymKey" in item:
-                    keysets.append(item)
-                elif isinstance(item, dict) and "email" in item:
-                    accounts.append(item)
-    else:
-        acc_obj = _json_any(
-            _read_text(os.path.join(path, OP8_JSON_ACCOUNTS)) or "")
-        ks_obj = _json_any(
-            _read_text(os.path.join(path, OP8_JSON_KEYSETS)) or "")
-        if isinstance(acc_obj, list):
-            accounts = acc_obj
-        elif isinstance(acc_obj, dict):
-            accounts = acc_obj.get("accounts") or [acc_obj]
-        if isinstance(ks_obj, list):
-            keysets = ks_obj
-        elif isinstance(ks_obj, dict):
-            keysets = ks_obj.get("keysets") or [ks_obj]
-    found = scan_mobile_records(accounts, keysets, notes, path)
-    note = None
-    if not found and not notes:
-        note = ("%s: no usable 1Password 8 account/keyset JSON here"
-                % path)
-    for n2 in notes:
-        note = "%s; %s" % (note, n2) if note else n2
-    return {"hashes": found, "note": note}
 
 
 # ----------------------------------------- Chromium LevelDB (stdlib reader)
@@ -844,18 +800,6 @@ def mobile_targets_under(path):
     store (LevelDB folder, JSON export folder or single JSON file), else
     such stores nested inside it (shallow)."""
     if os.path.isfile(path):
-        obj = _json_any(_read_text(path) or "")
-        looks = isinstance(obj, dict) and (
-            isinstance(obj.get("accounts"), list)
-            or isinstance(obj.get("keysets"), list)
-            or ("email" in obj and "secretKey" in obj))
-        if isinstance(obj, list):
-            looks = any(isinstance(i, dict)
-                        and ("encSymKey" in i or "email" in i)
-                        for i in obj)
-        if looks:
-            return [{"kind": "json", "path": path,
-                     "where": "1Password 8 JSON file"}]
         return None
     if not os.path.isdir(path):
         return None
@@ -870,10 +814,6 @@ def mobile_targets_under(path):
         except OSError:
             continue
         names = {e.name for e in entries}
-        if OP8_JSON_ACCOUNTS in names and OP8_JSON_KEYSETS in names:
-            found.append({"kind": "json", "path": cur,
-                          "where": "1Password 8 export"})
-            continue
         if any(n.lower().endswith((".log", ".ldb", ".sst")) for n in names):
             found.append({"kind": "leveldb", "path": cur,
                           "where": "1Password 8 database"})
@@ -1446,25 +1386,8 @@ def self_test():
                                [ST_M_KEYSET, ks2], n, "amb") == [] and n
     ST_M_KEYSET["account_id"] = 1
 
-    # --- end-to-end: JSON export folder and synthetic LevelDB
+    # --- end-to-end: synthetic IndexedDB LevelDB
     with tempfile.TemporaryDirectory() as td:
-        export = os.path.join(td, "export")
-        os.mkdir(export)
-        with open(os.path.join(export, OP8_JSON_ACCOUNTS), "w") as f:
-            json.dump([ST_M_ACCOUNT], f)
-        with open(os.path.join(export, OP8_JSON_KEYSETS), "w") as f:
-            json.dump([ST_M_KEYSET], f)
-        res = scan_mobile_json(export, [])
-        assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
-
-        # single combined JSON file
-        combo = os.path.join(td, "combo.json")
-        with open(combo, "w") as f:
-            json.dump({"accounts": [ST_M_ACCOUNT],
-                       "keysets": [ST_M_KEYSET]}, f)
-        res = scan_mobile_json(combo, [])
-        assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
-
         # synthetic Chromium IndexedDB LevelDB (.log WriteBatch holding
         # V8-serialized account + keyset records)
         db = os.path.join(td, "chrome-extension_x_0.indexeddb.leveldb")
@@ -1483,9 +1406,9 @@ def self_test():
         res = scan_mobile_leveldb(db, "synthetic leveldb", [])
         assert [h["hash"] for h in res["hashes"]] == [ST_M_LINE], res
 
-        # mobile_targets_under finds both stores from the parent
+        # mobile_targets_under finds the store from the parent
         nested = mobile_targets_under(td)
-        assert nested and len(nested) == 2, nested
+        assert nested and len(nested) == 1, nested
 
         # empty directory -> note, no crash
         empty = os.path.join(td, "emptydb")
@@ -1501,8 +1424,6 @@ def scan_target(target):
     """Dispatch one target by kind -> {'hashes','note'}."""
     kind = target.get("kind", "vault")
     notes = []
-    if kind == "json":
-        return scan_mobile_json(target["path"], notes)
     if kind == "leveldb":
         return scan_mobile_leveldb(target["path"], target["where"], notes)
     return scan_vault(target["path"])

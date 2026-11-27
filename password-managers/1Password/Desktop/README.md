@@ -1,6 +1,6 @@
 # <img width="28" height="28" alt="1Password" src="https://avatars.githubusercontent.com/u/38230737?v=4" /> 1Password desktop extractor
 
-Extracts password-verifier hashes from local 1Password data on this computer: the **1Password 8 desktop app**'s local storage or an `accounts.json`/`keysets.json` export (mode 31800), plus legacy local vaults (`.agilekeychain` → mode 6600 and `.opvault` → mode 8200 folders, e.g. old backups). Cracked with stock hashcat modes:
+Extracts password-verifier hashes from local 1Password data on this computer: the **1Password 8 desktop app**'s local storage (mode 31800), plus legacy local vaults (`.agilekeychain` → mode 6600 and `.opvault` → mode 8200 folders, e.g. old backups). Cracked with stock hashcat modes:
 
 | Mode | Format | Meaning |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ All hash lines are safe to share with us: they can confirm a guessed password bu
 
 ## What it does
 
-- **1Password 8**: auto-detects the desktop app's data folders (Windows, macOS, Linux) and `accounts.json`/`keysets.json` export folders. Emits one line per account, labeled `[Mode] 31800`.
+- **1Password 8**: auto-detects the desktop app's data folders (Windows, macOS, Linux). Emits one line per account, labeled `[Mode] 31800`.
 - **Legacy vaults**: scans your home folder, Documents, Desktop, Dropbox, OneDrive, iCloud and the old 1Password app folders for directories ending in `.agilekeychain` / `.opvault`, plus vault paths remembered in 1Password settings files. Emits one line per master key, labeled `[Mode] 6600` or `[Mode] 8200`.
 - Interactive menu: no command-line knowledge needed. Reads everything **read-only** (locked app files are copied to a temp folder first), works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -55,8 +55,8 @@ All hash lines are safe to share with us: they can confirm a guessed password bu
 
 ## Troubleshooting
 
-- **"No 1Password vaults or 1Password 8 storage detected on this machine."** — no legacy vault and no 1Password 8 app data was found in the usual places. If you have an old vault or an export on another disk or backup, run again and choose **Manual**.
-- **"no 1Password vault or 1Password 8 storage found at …"** — the selected folder is neither a legacy vault nor 1Password 8 storage. Pick the folder whose name ends in `.agilekeychain`/`.opvault`, the app's data folder, or an export folder holding `accounts.json` + `keysets.json`.
+- **"No 1Password vaults or 1Password 8 storage detected on this machine."** — no legacy vault and no 1Password 8 app data was found in the usual places. If you have an old vault or an app data folder on another disk or backup, run again and choose **Manual**.
+- **"no 1Password vault or 1Password 8 storage found at …"** — the selected folder is neither a legacy vault nor 1Password 8 storage. Pick the folder whose name ends in `.agilekeychain`/`.opvault` or the app's data folder.
 - **"no keyset encrypted by the account password (encryptedBy=mp) found"** — the storage was read, but the password-wrapped keyset is not in it (e.g. only device-key records). Contact us — we will guide you through a manual extraction.
 - **"could not copy … — close the app/browser and run again"** — 1Password has the storage locked. Quit it completely and run again.
 - **"the master key does not start with opdata01"** / **"unexpected blob"** — the vault file is damaged or from an unknown generation. Contact us — we will guide you through a manual extraction.
@@ -67,7 +67,7 @@ Usually not needed — for guided support sessions only:
 
 | Flag | Effect |
 | --- | --- |
-| `--dir PATH` | Scan a specific vault folder, 1Password 8 storage folder or export, skip the menu |
+| `--dir PATH` | Scan a specific vault folder or 1Password 8 storage folder, skip the menu |
 | `--all` | Extract from every detected store without prompting |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
