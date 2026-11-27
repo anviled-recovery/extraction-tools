@@ -49,7 +49,7 @@ All hash lines are safe to share with us: they can confirm a guessed password bu
      Manual
    ```
 
-3. **Auto**: the extractor lists everything it found (legacy vaults, 1Password 8 app storage). **Manual**: a folder-selection window opens — pick a `.agilekeychain` / `.opvault` folder, the 1Password 8 app data folder, or a folder with `accounts.json` + `keysets.json` (e.g. on a backup drive).
+3. **Auto**: the extractor lists everything it found (legacy vaults, 1Password 8 app storage). **Manual**: a folder-selection window opens — pick a `.agilekeychain` / `.opvault` folder or the 1Password 8 app data folder (e.g. on a backup drive).
 4. The hash line(s) are saved to `1password-desktop-hash.txt` next to the script and labeled with their `[Mode]`.
 5. Copy the hash line into the **Hash:** field of the [password manager recovery inquiry](../../../inquiries/password-manager-recovery.md) template.
 

@@ -8,7 +8,7 @@ Extracts the master-password verifier from the **1Password 8 browser extension**
 
 **Note on 1Password 8:** version 8 keeps the vault itself in the cloud, but the app and the browser extension cache the account's *keyset* locally — and the keyset's password-wrapped symmetric key is exactly what verifies your master password. That is what this extractor emits. Your stored logins, notes and cards stay encrypted regardless: the hash line only ever contains the *wrapped key*, never vault items.
 
-For the 1Password 8 **desktop app**, `accounts.json`/`keysets.json` exports and legacy `.agilekeychain`/`.opvault` vaults, use the sibling **Desktop** extractor instead.
+For the 1Password 8 **desktop app** and legacy `.agilekeychain`/`.opvault` vaults, use the sibling **Desktop** extractor instead.
 
 ## How 1Password protects your vault
 
