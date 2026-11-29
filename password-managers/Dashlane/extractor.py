@@ -363,6 +363,40 @@ def scan_leveldb_dir(db_dir, source_hint=None):
     return {"hashes": uniq, "note": note, "warn": warn}
 
 
+def probe_leveldb_dir(db_dir):
+    """Light DIRECT read (no copy) of an extension-storage LevelDB during
+    discovery: the first (login, origin) record passing the localKey key
+    gate, or None. Keeps the Auto menu limited to real Dashlane
+    candidates — the full copy-first read happens later, for the
+    selected target only. Best effort: a dir that cannot be read (locked
+    files) simply yields no candidate."""
+    try:
+        for key, value in leveldb_payloads(db_dir):
+            name, origin = _storage_key_name(key)
+            if name is None:
+                continue
+            login = _login_from_key(name)
+            if login is None:
+                continue
+            # cheap marker check where the value decodes cleanly; a key
+            # hit with an unreadable value still counts (extraction will
+            # report the precise problem)
+            text = _unwrap_json_string(_storage_text(value))
+            if text is not None:
+                try:
+                    blob = base64.b64decode(text.strip(), validate=True)
+                except (ValueError, TypeError):
+                    blob = None
+                if blob is not None and not (
+                        blob.startswith(b"$1$")
+                        or (len(blob) >= 36 and blob[32:36] == b"KWC3")):
+                    continue
+            return login, origin
+    except Exception:
+        pass
+    return None
+
+
 def scan_les_parent(les_dir):
     """A 'Local Extension Settings' directory: every extension id inside
     (the Dashlane id plus any unknown ones — the record key and the blob
@@ -1337,13 +1371,16 @@ def browser_label_for(store_path):
     return parts[-2] if len(parts) >= 2 else store_path
 
 
-def find_stores():
+def find_stores(roots=None):
     """-> [{'path', 'where', 'kind'}] every Dashlane storage location on
     this machine: browser extension storage (Chromium + Firefox), the
-    macOS app container, the dashlane-cli database, and legacy folders."""
+    macOS app container, the dashlane-cli database, and legacy folders.
+    Browser LevelDB dirs are PROBED with a light direct read and only
+    become menu entries when a localKey record actually turns up — the
+    menu shows real Dashlane candidates, not every app on the system."""
     found = []
     seen = set()
-    for root in scan_roots():
+    for root in roots or scan_roots():
         stack = [(root, 0)]
         while stack:
             path, depth = stack.pop()
@@ -1362,28 +1399,47 @@ def find_stores():
                                 and os.path.basename(path) == LS_PARENT_NAME:
                             if entry.path not in seen:
                                 seen.add(entry.path)
-                                found.append({
-                                    "path": entry.path,
-                                    "where": "%s, %s — extension local "
-                                             "storage" % (
-                                                 browser_label_for(
-                                                     entry.path),
-                                                 os.path.basename(
-                                                     os.path.dirname(
-                                                         path))),
-                                    "kind": "leveldb"})
+                                hit = probe_leveldb_dir(entry.path)
+                                if hit:
+                                    found.append({
+                                        "path": entry.path,
+                                        "where": "localKey for %s "
+                                                 "(%s, %s)" % (
+                                                     hit[0],
+                                                     browser_label_for(
+                                                         entry.path),
+                                                     os.path.basename(
+                                                         os.path.dirname(
+                                                             path))),
+                                        "kind": "leveldb"})
                             continue
                         if entry.name == LES_NAME:
-                            if entry.path not in seen:
-                                seen.add(entry.path)
-                                found.append({
-                                    "path": entry.path,
-                                    "where": "%s, %s — browser extension "
-                                             "storage" % (
-                                                 browser_label_for(
-                                                     entry.path),
-                                                 os.path.basename(path)),
-                                    "kind": "les-parent"})
+                            children = []
+                            try:
+                                children = [
+                                    e for e in os.scandir(entry.path)
+                                    if e.is_dir(follow_symlinks=False)]
+                            except OSError:
+                                pass
+                            # the known Dashlane id gets the first slot
+                            children.sort(key=lambda e:
+                                          e.name != DASHLANE_EXTENSION_ID)
+                            for child in children:
+                                if child.path in seen:
+                                    continue
+                                seen.add(child.path)
+                                hit = probe_leveldb_dir(child.path)
+                                if hit:
+                                    found.append({
+                                        "path": child.path,
+                                        "where": "localKey for %s "
+                                                 "(%s, %s)" % (
+                                                     hit[0],
+                                                     browser_label_for(
+                                                         entry.path),
+                                                     os.path.basename(
+                                                         path)),
+                                        "kind": "leveldb"})
                             continue
                         if entry.name.lower() not in SKIP_DIRS_BROWSER:
                             stack.append((entry.path, depth + 1))
@@ -2012,6 +2068,47 @@ def self_test():
         res = scan_les_parent(les)
     assert [e["hash"] for e in res["hashes"]] == [ST_EXT_PBKDF2_LINE], res
 
+    # ------------- discovery probe: only real candidates reach the menu
+    with tempfile.TemporaryDirectory() as td:
+        # a browser-profile Local Storage dir WITH a localKey record
+        good_ls = os.path.join(td, "Google", "Chrome", "User Data",
+                               "Default", "Local Storage", "leveldb")
+        os.makedirs(good_ls)
+        _write_log(os.path.join(good_ls, "000003.log"), [
+            (ls_key, b"\x01" + ST_EXT_ARGON2D_B64.encode()),
+        ])
+        # an unrelated app's Local Storage dir WITHOUT any localKey record
+        bad_ls = os.path.join(td, "SomeOtherApp", "Local Storage",
+                              "leveldb")
+        os.makedirs(bad_ls)
+        _write_log(os.path.join(bad_ls, "000003.log"), [
+            (b"_https://example.com\x00\x01settings", b"\x01{}"),
+        ])
+        # Local Extension Settings: the Dashlane id (hit) + an unrelated
+        # extension id (miss)
+        les = os.path.join(td, "Google", "Chrome", "User Data", "Default",
+                           LES_NAME)
+        d_hit = os.path.join(les, DASHLANE_EXTENSION_ID)
+        d_miss = os.path.join(les, "someotherextensionid12345678")
+        os.makedirs(d_hit)
+        os.makedirs(d_miss)
+        _write_log(os.path.join(d_hit, "000003.log"), [
+            (les_key, b"\x01" + json.dumps(ST_EXT_PBKDF2_B64).encode()),
+        ])
+        _write_log(os.path.join(d_miss, "000003.log"), [
+            (b"unrelated", b"\x01" + json.dumps({"a": 1}).encode()),
+        ])
+        assert probe_leveldb_dir(good_ls)[0] == "user@gmail.com"
+        assert probe_leveldb_dir(bad_ls) is None
+        assert probe_leveldb_dir(d_hit)[0] == "user@gmail.com"
+        assert probe_leveldb_dir(d_miss) is None
+        # a dir without localKey records must NOT appear among candidates
+        stores = [s for s in find_stores(roots=[td])
+                  if s["path"].startswith(td)]
+        paths = {s["path"] for s in stores}
+        assert paths == {good_ls, d_hit}, stores
+        assert all("user@gmail.com" in s["where"] for s in stores), stores
+
     # ----------------- modern: macOS FiberSessions raw localKey file
     with tempfile.TemporaryDirectory() as td:
         fiber = os.path.join(td, "FiberSessions")
@@ -2165,9 +2262,12 @@ def main():
                 print("No Dashlane storage detected on this machine (no "
                       "browser extension data, no app container, no "
                       "dashlane-cli database, no legacy files).")
-                print("If your Dashlane data lives on another machine, "
-                      "copy the relevant folder over and run again with "
-                      "Manual — or contact us and we will guide you.")
+                print("If Dashlane IS installed here, close the browser "
+                      "completely and run again — locked files can hide "
+                      "it. If your Dashlane data lives on another "
+                      "machine, copy the relevant folder over and run "
+                      "again with Manual — or contact us and we will "
+                      "guide you.")
                 return 1
             options = [("All locations found", None)] + \
                       [("%s (%s)" % (s["where"], s["path"]), None)

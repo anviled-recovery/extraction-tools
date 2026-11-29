@@ -21,7 +21,7 @@ The hash line contains exactly that sealed local key: the derivation settings, s
 ## What it does
 
 - Finds Dashlane storage automatically:
-  - **Browser extension** — the extension storage of Chrome, Edge, Brave, Vivaldi, Opera and Firefox (both on-disk backends are probed: the shared local storage and the per-extension storage).
+  - **Browser extension** — the extension storage of Chrome, Edge, Brave, Vivaldi, Opera and Firefox (both on-disk backends are probed: the shared local storage and the per-extension storage). Only profiles that actually hold a Dashlane record are listed, each labeled with its account email.
   - **macOS app** — the app container (`Group Containers/group.dashlane.sharedContainer`).
   - **dashlane-cli** — the official CLI's local database.
   - **Legacy apps** — the old `Dashlane` data folder, scanned for `.aes` and `.dash` records.
@@ -56,7 +56,7 @@ The hash line contains exactly that sealed local key: the derivation settings, s
 
 ## Troubleshooting
 
-- **"No Dashlane storage detected on this machine (no browser extension data, no app container, no dashlane-cli database, no legacy files)."** — Dashlane was never used here, or it was used on another machine. Copy the relevant folder over (the browser profile, the app container, or the old `Dashlane` folder) and choose **Manual**.
+- **"No Dashlane storage detected on this machine (no browser extension data, no app container, no dashlane-cli database, no legacy files)."** — Dashlane was never used here, or it was used on another machine. If Dashlane **is** installed here, close the browser completely and run again — locked files can hide it. Otherwise copy the relevant folder over (the browser profile, the app container, or the old `Dashlane` folder) and choose **Manual**.
 - **"no Dashlane localKey record found (no Dashlane account uses this profile, or the account is SSO / passwordless)"** — the browser profile was read successfully but holds no crackable Dashlane record.
 - **"OTP2 account (TOTP at every login …) - skipped"** / **"SSO account (no master password to crack) - skipped"** — these accounts keep part of the key on Dashlane's server (or have no password at all); there is nothing offline to crack.
 - **"legacy KWC3 record inside modern storage - not supported by the modern modules …"** — a very old account record was found in modern storage; contact us, we will look at it manually.
