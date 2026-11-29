@@ -6,17 +6,17 @@ Extracts the master-password verifier from the Bitwarden desktop app and browser
 | --- | --- | --- |
 | `23400` | `$bitwarden$2*<iterations>*2*<base64 email>*<base64 hash>` | **Verifier**: PBKDF2-HMAC-SHA256 master-password hash stored locally by every Bitwarden client |
 
-**Coverage note — PBKDF2 accounts only.** Bitwarden's default (and by far most common) KDF is PBKDF2-SHA256. Accounts that were switched to **Argon2id** (an opt-in setting introduced in 2023) cannot be cracked with mode 23400; the extractor detects them and says so instead of emitting a useless line.
+**Coverage note — PBKDF2 accounts only, and clients up to 2026.8.** Bitwarden's default (and by far most common) KDF is PBKDF2-SHA256. Accounts that were switched to **Argon2id** (an opt-in setting introduced in 2023) cannot be cracked with mode 23400; the extractor detects them and says so instead of emitting a useless line. Separately, **Bitwarden 2026.9+ no longer stores the master password hash locally** (only the master-key-wrapped user key persists, which mode 23400 cannot use). Accounts first logged into on 2026.9+ are therefore not extractable; profiles used with earlier versions usually still carry the stored hash, which the extractor harvests.
 
 ## How Bitwarden protects your vault
 
-Your master password is turned into the vault key with **PBKDF2-HMAC-SHA256**, using your **account email** as the salt and your account's iteration count (default 600,000 today). Every Bitwarden app then stretches that key one more time into a 32-byte **master password hash** and keeps it locally so it can unlock offline without asking the server. That stored verifier — plus the email and the iteration count — is exactly what a password guess can be checked against, and exactly what the hash line contains. Your vault items (logins, notes, cards) are encrypted separately and are never touched.
+Your master password is turned into the vault key with **PBKDF2-HMAC-SHA256**, using your **account email** as the salt and your account's iteration count (default 600,000 today). Bitwarden apps up to 2026.8 then stretch that key one more time into a 32-byte **master password hash** and keep it locally so they can unlock offline without asking the server. That stored verifier — plus the email and the iteration count — is exactly what a password guess can be checked against, and exactly what the hash line contains. (2026.9+ clients verify the password by decrypting the stored vault key instead of comparing a hash, so no hash line exists for accounts that only ever used those versions.) Your vault items (logins, notes, cards) are encrypted separately and are never touched.
 
 ## What it does
 
 - Finds Bitwarden storage automatically:
   - **Desktop app** — `data.json` in the standard Bitwarden folder (Windows `%APPDATA%\Bitwarden`, macOS `~/Library/Application Support/Bitwarden`, Linux `~/.config/Bitwarden`; Microsoft Store, Mac App Store, Flatpak and Snap variants included).
-  - **Browser extension** — the extension storage of Chrome, Edge, Brave, Vivaldi, Opera and Firefox, all generations of the on-disk layout (2019-era single account, multi-account, and the current 2023+ format).
+  - **Browser extension** — the extension storage of Chrome, Edge, Brave, Vivaldi, Opera and Firefox, all generations of the on-disk layout (2019-era single account, multi-account, and the 2024+ state-provider format, across every stored account — not just the active one).
 - Emits one hash line per account, labeled `[Mode] 23400`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (browser storage is copied to a temporary folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -50,6 +50,7 @@ Your master password is turned into the vault key with **PBKDF2-HMAC-SHA256**, u
 - **"No Bitwarden installations detected on this machine."** — the desktop app or extension must have been used (and logged into) on this machine. Portable apps are not auto-detected — run again and choose **Manual**.
 - **"no Bitwarden login data found (the user is probably logged out…)"** — the storage is there, but it holds no verifier. Log into Bitwarden once on this machine, then run the extractor again.
 - **"uses Argon2id … skipped"** — this account was switched to the Argon2id KDF, which stock hashcat mode 23400 does not cover. Contact us to discuss options.
+- **"this Bitwarden version (2026.9+) no longer stores the master password hash locally … skipped"** — the account was only ever used with a current Bitwarden client, which keeps no offline password hash; what persists (the master-key-wrapped vault key) cannot be cracked with mode 23400. If Bitwarden was also used on another machine or an older version, run the extractor there. Otherwise contact us.
 - **"could not copy … close the browser and run again"** — the browser had the storage locked; close it fully and retry.
 
 ## Support flags

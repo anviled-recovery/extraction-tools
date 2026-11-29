@@ -4,12 +4,20 @@
 
 Bitwarden derives the vault key with PBKDF2-HMAC-SHA256 (account
 iterations, salt = the account email) and then stretches it once more to
-a 32-byte *master password hash*. Every client stores that verifier
-locally (field "keyHash" / "masterKeyHash") together with the iteration
-count, so the password can be verified offline (module_23400 decode
-contract):
+a 32-byte *master password hash*. Clients up to 2026.8 store that
+verifier locally (field "keyHash" / "masterKeyHash") together with the
+iteration count, so the password can be verified offline (module_23400
+decode contract):
 
   $bitwarden$2*<iterations>*2*<base64 email>*<base64 32-byte keyHash>
+
+Client 2026.9+ (bitwarden/clients PR #19277, "Remove local masterkey
+hash") no longer writes the master password hash; the only persisted
+verifier material is the master-key-wrapped user key
+(user_<id>_masterPasswordUnlock_masterPasswordUnlockKey), which mode
+23400 cannot crack — such accounts are reported, never emitted.
+Orphaned masterKeyHash values from pre-2026.9 logins can still be
+present and are harvested.
 
 Sources: desktop data.json, Chromium "Local Extension Settings" LevelDB,
 Firefox extension IndexedDB (sqlite). Argon2id accounts (kdfType 1) are
@@ -104,12 +112,62 @@ def _emit(email, iterations, keyhash_b64, label, out, notes):
                 "account %s (%d iterations)" % (email, iterations)))
 
 
+_USER_STATE_SUFFIXES = (
+    "_masterPassword_masterKeyHash",             # the 23400 verifier, ≤2026.8
+    "_kdfConfig_kdfConfig",                      # kdfType + iterations
+    "_masterPasswordUnlock_masterPasswordUnlockKey",  # 2025-10+: wrapped user key
+    "_masterPassword_masterKeyEncryptedUserKey",      # 2024-04–2026.9: same
+)
+
+
+def _user_state_accounts(data):
+    """Group the state-provider `user_<id>_*` keys by account id.
+    -> {uid: {suffix_kind: storage_key}} with kinds "hash", "kdf",
+    "unlock" (unlock = master-key-wrapped user key, either key name)."""
+    accounts = {}
+    for key in data:
+        if not isinstance(key, str) or not key.startswith("user_"):
+            continue
+        for suffix in _USER_STATE_SUFFIXES:
+            if key.endswith(suffix):
+                uid = key[len("user_"):-len(suffix)]
+                if uid:
+                    kind = ("hash" if "masterKeyHash" in suffix
+                            else "kdf" if "kdfConfig" in suffix
+                            else "unlock")
+                    accounts.setdefault(uid, {})[kind] = key
+                break
+    return accounts
+
+
+def _account_email(data, uid):
+    """Email for one account id: global_account_accounts record first,
+    then the mid-generation <id>.profile.email shape."""
+    accounts = data.get("global_account_accounts")
+    if isinstance(accounts, dict):
+        info = accounts.get(uid)
+        if isinstance(info, dict) and info.get("email"):
+            return info["email"]
+    acc = data.get(uid)
+    if isinstance(acc, dict):
+        prof = acc.get("profile")
+        if isinstance(prof, dict):
+            return prof.get("email")
+    return None
+
+
 def extract_from_mapping(data, notes):
     """Bitwarden storage (all generations) as a flat {key: value} mapping
-    -> [(hash_line, label)]. Generations:
-    new  (2023+): global_account_activeAccountId +
-                  user_<id>_masterPassword_masterKeyHash /
-                  user_<id>_kdfConfig_kdfConfig / global_account_accounts
+    -> [(hash_line, label)]. Generations (verified against
+    bitwarden/clients master, see _research/bitwarden/notes.md):
+    current (2024-04+, state provider): global_account_activeAccountId /
+                  global_account_accounts + per-account
+                  user_<id>_masterPassword_masterKeyHash (the verifier,
+                  written ≤ client 2026.8) and user_<id>_kdfConfig_kdfConfig.
+                  Client 2026.9+ stores only
+                  user_<id>_masterPasswordUnlock_masterPasswordUnlockKey
+                  (master-key-wrapped user key — not crackable with mode
+                  23400, reported with a note).
     mid  (account switch): authenticatedAccounts -> <id>.profile.{email,
                   kdfIterations, keyHash}
     old  (single account): rememberedEmail/userEmail + keyHash +
@@ -118,35 +176,44 @@ def extract_from_mapping(data, notes):
         return []
     out = []
 
-    # --- new generation (state-provider layout)
-    user_id = data.get("global_account_activeAccountId")
-    if isinstance(user_id, str) and user_id:
-        kdf = data.get("user_%s_kdfConfig_kdfConfig" % user_id)
-        if isinstance(kdf, dict) and kdf.get("kdfType") == 1:
-            notes.append("account %s uses Argon2id — hashcat mode 23400 "
-                         "only cracks PBKDF2 accounts, skipped" % user_id)
-        else:
+    # --- current generation (state-provider layout): scan EVERY account,
+    # not just global_account_activeAccountId — orphaned masterKeyHash
+    # values from pre-2026.9 logins can sit on any account id.
+    accounts = _user_state_accounts(data)
+    if accounts:
+        active = data.get("global_account_activeAccountId")
+        ordered = ([active] if isinstance(active, str) else []) \
+            + sorted(accounts)
+        seen = set()
+        for uid in ordered:
+            if uid in seen or uid not in accounts:
+                continue
+            seen.add(uid)
+            keys = accounts[uid]
+            email = _account_email(data, uid)
+            label = "account %s" % (email or uid)
+            keyhash = data.get(keys["hash"]) if "hash" in keys else None
+            kdf = data.get(keys["kdf"]) if "kdf" in keys else None
             iterations = kdf.get("iterations") if isinstance(kdf, dict) \
                 else None
-            keyhash = data.get("user_%s_masterPassword_masterKeyHash"
-                               % user_id)
-            email = None
-            accounts = data.get("global_account_accounts")
-            if isinstance(accounts, dict):
-                info = accounts.get(user_id)
-                if isinstance(info, dict):
-                    email = info.get("email")
-            if not email:
-                acc = data.get(user_id)
-                if isinstance(acc, dict):
-                    prof = acc.get("profile")
-                    if isinstance(prof, dict):
-                        email = prof.get("email")
-            if keyhash is not None or iterations is not None:
-                _emit(email, iterations, keyhash, "current storage",
-                      out, notes)
-                if out:
-                    return out
+            if _valid_keyhash(keyhash):
+                if isinstance(kdf, dict) and kdf.get("kdfType") == 1:
+                    notes.append(
+                        "account %s uses Argon2id — hashcat mode 23400 "
+                        "only cracks PBKDF2 accounts, skipped"
+                        % (email or uid))
+                    continue
+                _emit(email, iterations, keyhash, label, out, notes)
+            elif "unlock" in keys:
+                notes.append(
+                    "%s: this Bitwarden version (2026.9+) no longer "
+                    "stores the master password hash locally — only the "
+                    "master-key-wrapped user key persists, which hashcat "
+                    "mode 23400 cannot crack — skipped" % label)
+            elif keyhash is not None or iterations is not None:
+                _emit(email, iterations, keyhash, label, out, notes)
+        if out:
+            return out
 
     # --- mid generation (account switch)
     acc_ids = data.get("authenticatedAccounts")
@@ -800,9 +867,8 @@ _BITWARDEN_KEYS = {
 def _is_bitwarden_key(key):
     if key in _BITWARDEN_KEYS:
         return True
-    return key.startswith("user_") and (
-        key.endswith("_masterPassword_masterKeyHash")
-        or key.endswith("_kdfConfig_kdfConfig"))
+    return key.startswith("user_") and any(
+        key.endswith(suffix) for suffix in _USER_STATE_SUFFIXES)
 
 
 def _referenced_account_ids(records):
@@ -1175,6 +1241,11 @@ ST_LINE = "$bitwarden$2*600000*2*dGVzdGVyQGV4YW1wbGUuY29t*" \
           "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
 ST_USER_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+ST_EMAIL2 = "second@example.com"
+ST_EMAIL2_B64 = "c2Vjb25kQGV4YW1wbGUuY29t"
+ST_ITER2 = 100000
+ST_LINE2 = "$bitwarden$2*100000*2*c2Vjb25kQGV4YW1wbGUuY29t*" \
+           "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
 
 def _fixture_new():
@@ -1199,6 +1270,40 @@ def _fixture_mid():
 def _fixture_old():
     return {"rememberedEmail": ST_EMAIL, "keyHash": ST_KEYHASH,
             "kdfIterations": ST_ITER}
+
+
+def _fixture_multi():
+    """Current-generation keys for TWO accounts, no activeAccountId —
+    the extractor must harvest both, not just the active one."""
+    uid2 = "ffffffff-1111-2222-3333-444444444444"
+    return {
+        "global_account_accounts": {
+            ST_USER_ID: {"email": ST_EMAIL},
+            uid2: {"email": ST_EMAIL2}},
+        "user_%s_masterPassword_masterKeyHash" % ST_USER_ID: ST_KEYHASH,
+        "user_%s_kdfConfig_kdfConfig" % ST_USER_ID: {
+            "kdfType": 0, "iterations": ST_ITER},
+        "user_%s_masterPassword_masterKeyHash" % uid2: ST_KEYHASH,
+        "user_%s_kdfConfig_kdfConfig" % uid2: {
+            "kdfType": 0, "iterations": ST_ITER2},
+    }
+
+
+def _fixture_current():
+    """2026.9+ shape: no masterKeyHash anywhere, only the
+    master-key-wrapped user key — no mode-23400 line can be built."""
+    return {
+        "global_account_activeAccountId": ST_USER_ID,
+        "global_account_accounts": {ST_USER_ID: {"email": ST_EMAIL}},
+        "user_%s_kdfConfig_kdfConfig" % ST_USER_ID: {
+            "kdfType": 0, "iterations": ST_ITER},
+        "user_%s_masterPasswordUnlock_masterPasswordUnlockKey"
+        % ST_USER_ID: {
+            "salt": ST_EMAIL,
+            "kdf": {"kdfType": 0, "iterations": ST_ITER},
+            "masterKeyWrappedUserKey":
+                "2.%s|%s|%s" % (ST_KEYHASH, ST_KEYHASH, ST_KEYHASH)},
+    }
 
 
 def _varint_bytes(value):
@@ -1282,6 +1387,18 @@ def self_test():
         out = extract_from_mapping(fixture, [])
         assert out and out[0][0] == ST_LINE, out
 
+    # --- current-generation keys: every account is harvested, byte-exact
+    assert base64.b64encode(ST_EMAIL2.encode("ascii")).decode() \
+        == ST_EMAIL2_B64
+    multi = extract_from_mapping(_fixture_multi(), [])
+    assert {line for line, _label in multi} == {ST_LINE, ST_LINE2}, multi
+
+    # --- 2026.9+ shape (unlock data only): no line, explicit note
+    notes = []
+    assert extract_from_mapping(_fixture_current(), notes) == []
+    assert any("no longer stores the master password hash" in n
+               for n in notes), notes
+
     # --- Argon2 accounts are skipped with a note, never emitted
     argon = _fixture_new()
     argon["user_%s_kdfConfig_kdfConfig" % ST_USER_ID] = {
@@ -1333,6 +1450,19 @@ def self_test():
             for k, v in new_era.items()])
         res = scan_leveldb(db)
     assert [h["hash"] for h in res["hashes"]] == [ST_LINE], res
+
+    # --- end-to-end: synthetic Chromium LevelDB, 2026.9+ keys -> note
+    current_era = _fixture_current()
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (k.encode(), b"\x01" + json.dumps(v).encode())
+            for k, v in current_era.items()])
+        res = scan_leveldb(db)
+    assert res["hashes"] == [], res
+    assert res["note"] and "no longer stores the master password hash" \
+        in res["note"], res
 
     # --- end-to-end: synthetic Firefox IndexedDB sqlite
     with tempfile.TemporaryDirectory() as td:
