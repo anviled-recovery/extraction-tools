@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Bitwarden extractor — emits the stock hashcat mode-23400 line.
+"""Bitwarden extractor — emits mode-23400 and mode-90065 hash lines.
 
 Bitwarden derives the vault key with PBKDF2-HMAC-SHA256 (account
 iterations, salt = the account email) and then stretches it once more to
@@ -12,16 +12,22 @@ decode contract):
   $bitwarden$2*<iterations>*2*<base64 email>*<base64 32-byte keyHash>
 
 Client 2026.9+ (bitwarden/clients PR #19277, "Remove local masterkey
-hash") no longer writes the master password hash; the only persisted
-verifier material is the master-key-wrapped user key
-(user_<id>_masterPasswordUnlock_masterPasswordUnlockKey), which mode
-23400 cannot crack — such accounts are reported, never emitted.
+hash") no longer writes the master password hash; the persisted verifier
+material is the master-key-wrapped user key
+(user_<id>_masterPasswordUnlock_masterPasswordUnlockKey =
+{salt, kdf, masterKeyWrappedUserKey}), an EncString
+"2.<b64 iv>|<b64 ciphertext>|<b64 mac>" whose HMAC-SHA256 over iv||ct
+under the stretched master key IS the offline-unlock password check
+(cracked with mode 90065):
+
+  $bitwarden2$*<iterations>*<base64 email>*<iv hex>*<mac hex>*<ct hex>
+
 Orphaned masterKeyHash values from pre-2026.9 logins can still be
-present and are harvested.
+present and are harvested (23400) alongside the wrapped key (90065).
 
 Sources: desktop data.json, Chromium "Local Extension Settings" LevelDB,
 Firefox extension IndexedDB (sqlite). Argon2id accounts (kdfType 1) are
-NOT crackable with mode 23400 and are reported, never emitted.
+NOT crackable with either mode and are reported, never emitted.
 """
 
 import argparse
@@ -38,7 +44,12 @@ import tempfile
 import threading
 
 MODE_BITWARDEN = 23400
+MODE_BITWARDEN2 = 90065
 OUTPUT_NAME = "bitwarden-hash.txt"
+
+# mode-90065 module contract (module_90065.c): ct 16..192 bytes, whole
+# AES-CBC blocks only
+BW2_CT_MAX = 192
 
 BITWARDEN_EXTENSION_IDS = {
     "nngceckbapebfimnlniiiahkandclblb": "Chrome/Brave/Vivaldi",
@@ -89,6 +100,68 @@ def format_bitwarden(email, iterations, keyhash_b64):
         keyhash_b64)
 
 
+def _parse_wrapped_key(encstring):
+    """Parse a master-key-wrapped user key EncString
+    "2.<b64 iv16>|<b64 ct>|<b64 mac32>" (standard base64 WITH padding).
+    -> ((iv, mac, data), None) or (None, reason). Never raises."""
+    if not isinstance(encstring, str):
+        return None, "the wrapped key is not a string"
+    header = encstring.split(".")
+    if len(header) != 2 or not header[0].isdigit():
+        return None, "missing EncString type header"
+    enc_type = int(header[0])
+    if enc_type == 0:
+        return None, "legacy type 0 (AES-CBC without a MAC) - cannot " \
+                     "verify a password against it"
+    if enc_type != 2:
+        return None, "unsupported EncString type %d" % enc_type
+    parts = header[1].split("|")
+    if len(parts) != 3:
+        return None, "expected 3 fields (iv|data|mac), found %d" \
+                     % len(parts)
+    try:
+        iv = base64.b64decode(parts[0], validate=True)
+        data = base64.b64decode(parts[1], validate=True)
+        mac = base64.b64decode(parts[2], validate=True)
+    except (binascii.Error, ValueError):
+        return None, "bad base64"
+    if len(iv) != 16:
+        return None, "iv is %d bytes, expected 16" % len(iv)
+    if len(mac) != 32:
+        return None, "mac is %d bytes, expected 32" % len(mac)
+    if not data or len(data) % 16:
+        return None, "ciphertext length %d is not a multiple of 16" \
+                     % len(data)
+    if len(data) > BW2_CT_MAX:
+        return None, "ciphertext is %d bytes, over the %d-byte module " \
+                     "limit" % (len(data), BW2_CT_MAX)
+    return (iv, mac, data), None
+
+
+def format_bitwarden2(email, iterations, iv, mac, data):
+    """$bitwarden2$*<iters>*<b64 email>*<iv hex>*<mac hex>*<ct hex>
+    (mode 90065). `email` must already be normalized (trim + lowercase),
+    matching the SDK's master-key derivation."""
+    return "$bitwarden2$*%d*%s*%s*%s*%s" % (
+        iterations, base64.b64encode(email.encode("ascii")).decode("ascii"),
+        iv.hex(), mac.hex(), data.hex())
+
+
+def _dedupe_key(line):
+    """One verifier per (mode, KDF params, email). Every client of the
+    SAME account wraps the same user key under the same derivation but
+    with its own random IV, so the browser + desktop extractions of one
+    account yield DIFFERENT mode-90065 lines with the SAME salt — and
+    hashcat refuses multiple same-salt hashes in one run. Key those
+    lines on (mode, iterations, email); everything else dedupes by the
+    full line."""
+    if line.startswith("$bitwarden2$*"):
+        fields = line.split("*")
+        if len(fields) >= 3:
+            return ("90065", fields[1], fields[2])
+    return ("line", line)
+
+
 # ---------------------------------------------------------------- extraction
 
 def _emit(email, iterations, keyhash_b64, label, out, notes):
@@ -109,7 +182,36 @@ def _emit(email, iterations, keyhash_b64, label, out, notes):
                      "(user is probably logged out) - skipped" % label)
         return
     out.append((format_bitwarden(email, iterations, keyhash_b64),
-                "account %s (%d iterations)" % (email, iterations)))
+                "account %s (%d iterations)" % (email, iterations),
+                MODE_BITWARDEN))
+
+
+def _emit_unlock(email, iterations, encstring, label, out, notes):
+    """Validate one 2026.9+ unlock record (the master-key-wrapped user
+    key EncString) and append a mode-90065 line. The PBKDF2 salt is the
+    account email, trimmed and lowercased exactly as the SDK does before
+    deriving the master key (KdfDerivedKeyMaterial::derive)."""
+    if not isinstance(email, str) or not email.strip():
+        notes.append("%s: no account email - skipped" % label)
+        return
+    email = email.strip().lower()
+    try:
+        email.encode("ascii")
+    except UnicodeEncodeError:
+        notes.append("%s: the account email is not ASCII - skipped" % label)
+        return
+    if not isinstance(iterations, int) or iterations < 1:
+        notes.append("%s: no usable iteration count - skipped" % label)
+        return
+    parsed, reason = _parse_wrapped_key(encstring)
+    if parsed is None:
+        notes.append("%s: the master-key-wrapped user key is malformed "
+                     "(%s) - skipped" % (label, reason))
+        return
+    iv, mac, data = parsed
+    out.append((format_bitwarden2(email, iterations, iv, mac, data),
+                "account %s (%d iterations)" % (email, iterations),
+                MODE_BITWARDEN2))
 
 
 _USER_STATE_SUFFIXES = (
@@ -123,7 +225,9 @@ _USER_STATE_SUFFIXES = (
 def _user_state_accounts(data):
     """Group the state-provider `user_<id>_*` keys by account id.
     -> {uid: {suffix_kind: storage_key}} with kinds "hash", "kdf",
-    "unlock" (unlock = master-key-wrapped user key, either key name)."""
+    "unlock" (the 2025-10+ {salt, kdf, masterKeyWrappedUserKey} record)
+    and "wrapped" (the 2024-04–2026.9 bare masterKeyEncryptedUserKey
+    EncString, same wrapped-key material without the wrapper object)."""
     accounts = {}
     for key in data:
         if not isinstance(key, str) or not key.startswith("user_"):
@@ -134,7 +238,8 @@ def _user_state_accounts(data):
                 if uid:
                     kind = ("hash" if "masterKeyHash" in suffix
                             else "kdf" if "kdfConfig" in suffix
-                            else "unlock")
+                            else "unlock" if "masterPasswordUnlock" in suffix
+                            else "wrapped")
                     accounts.setdefault(uid, {})[kind] = key
                 break
     return accounts
@@ -158,16 +263,17 @@ def _account_email(data, uid):
 
 def extract_from_mapping(data, notes):
     """Bitwarden storage (all generations) as a flat {key: value} mapping
-    -> [(hash_line, label)]. Generations (verified against
+    -> [(hash_line, label, mode)]. Generations (verified against
     bitwarden/clients master, see _research/bitwarden/notes.md):
     current (2024-04+, state provider): global_account_activeAccountId /
                   global_account_accounts + per-account
-                  user_<id>_masterPassword_masterKeyHash (the verifier,
-                  written ≤ client 2026.8) and user_<id>_kdfConfig_kdfConfig.
+                  user_<id>_masterPassword_masterKeyHash (the mode-23400
+                  verifier, written ≤ client 2026.8) and
+                  user_<id>_kdfConfig_kdfConfig.
                   Client 2026.9+ stores only
                   user_<id>_masterPasswordUnlock_masterPasswordUnlockKey
-                  (master-key-wrapped user key — not crackable with mode
-                  23400, reported with a note).
+                  (the master-key-wrapped user key — the mode-90065
+                  verifier, emitted from the EncString's iv/mac/ct).
     mid  (account switch): authenticatedAccounts -> <id>.profile.{email,
                   kdfIterations, keyHash}
     old  (single account): rememberedEmail/userEmail + keyHash +
@@ -196,22 +302,59 @@ def extract_from_mapping(data, notes):
             kdf = data.get(keys["kdf"]) if "kdf" in keys else None
             iterations = kdf.get("iterations") if isinstance(kdf, dict) \
                 else None
+            kdf_type = kdf.get("kdfType") if isinstance(kdf, dict) else None
             if _valid_keyhash(keyhash):
-                if isinstance(kdf, dict) and kdf.get("kdfType") == 1:
+                if kdf_type == 1:
                     notes.append(
                         "account %s uses Argon2id — hashcat mode 23400 "
                         "only cracks PBKDF2 accounts, skipped"
                         % (email or uid))
                     continue
                 _emit(email, iterations, keyhash, label, out, notes)
-            elif "unlock" in keys:
+                continue
+            # no usable masterKeyHash -> the 2026.9+ wrapped-key verifier
+            unlock = data.get(keys["unlock"]) if "unlock" in keys else None
+            wrapped = data.get(keys["wrapped"]) \
+                if "wrapped" in keys else None
+            if unlock is not None or wrapped is not None:
+                if kdf_type == 1:
+                    notes.append(
+                        "account %s uses Argon2id — hashcat mode 90065 "
+                        "only cracks PBKDF2 accounts, skipped"
+                        % (email or uid))
+                    continue
+                if isinstance(unlock, dict):
+                    encstring = unlock.get("masterKeyWrappedUserKey")
+                    ukdf = unlock.get("kdf")
+                    if not isinstance(ukdf, dict):
+                        ukdf = unlock  # flattened (structured-clone) shape
+                    if iterations is None:
+                        iterations = ukdf.get("iterations")
+                    if kdf_type is None:
+                        kdf_type = ukdf.get("kdfType")
+                        if kdf_type == 1:
+                            notes.append(
+                                "account %s uses Argon2id — hashcat mode "
+                                "90065 only cracks PBKDF2 accounts, skipped"
+                                % (email or uid))
+                            continue
+                    _emit_unlock(email, iterations, encstring, label,
+                                 out, notes)
+                elif unlock is not None:
+                    notes.append(
+                        "%s: the master-password-unlock record has an "
+                        "unexpected shape - skipped" % label)
+                else:
+                    _emit_unlock(email, iterations, wrapped, label,
+                                 out, notes)
+            elif keyhash is not None:
+                _emit(email, iterations, keyhash, label, out, notes)
+            else:
                 notes.append(
                     "%s: this Bitwarden version (2026.9+) no longer "
-                    "stores the master password hash locally — only the "
-                    "master-key-wrapped user key persists, which hashcat "
-                    "mode 23400 cannot crack — skipped" % label)
-            elif keyhash is not None or iterations is not None:
-                _emit(email, iterations, keyhash, label, out, notes)
+                    "stores the master password hash locally, and no "
+                    "master-key-wrapped user key record was found "
+                    "(the user is probably logged out) — skipped" % label)
         if out:
             return out
 
@@ -277,8 +420,8 @@ def _scan_records(records, where):
     """records: {key: decoded object} -> scan result dict."""
     notes = []
     found = []
-    for line, label in extract_from_mapping(records, notes):
-        found.append({"hash": line, "mode": MODE_BITWARDEN,
+    for line, label, mode in extract_from_mapping(records, notes):
+        found.append({"hash": line, "mode": mode,
                       "where": "%s, %s" % (where, label)})
     note = None
     if not found and not notes:
@@ -1289,21 +1432,79 @@ def _fixture_multi():
     }
 
 
+# Mode-90065 fixture constants: the realistic "alice" producer vector from
+# _research/bitwarden/producer/vectors.json (selftest entry, 600000
+# iterations, 80-byte ct). If the producer checkout is present, the
+# self-test asserts these constants match the file byte-exact.
+BW2_ST_EMAIL_RAW = "Alice.BW2Test@Example.com "  # as stored in the account record
+BW2_ST_EMAIL = "alice.bw2test@example.com"       # normalized (trim+lower)
+BW2_ST_ITER = 600000
+BW2_ST_IV_HEX = "b85f95c4d9c88d41bef3b573cab457c6"
+BW2_ST_MAC_HEX = "5b5d07b9c79107ea66fec3740bddf22877174b3b23228607ee4c7359aaaf85c3"
+BW2_ST_CT_HEX = "5740fe12824be5d5304eb4582966d5a4d7216e8c1eb8b7dcdd27822bcd7cafa5fec6d86578e3eead4089523c08666d7befaf02d5139ddbe8a40143501b13ea906cf434d68e7641c44272b19fd7eda048"
+BW2_ST_ENCSTRING = "2.uF+VxNnIjUG+87VzyrRXxg==|V0D+EoJL5dUwTrRYKWbVpNchboweuLfc3SeCK818r6X+xthleOPurUCJUjwIZm17768C1ROd2+ikAUNQGxPqkGz0NNaOdkHEQnKxn9ftoEg=|W10HuceRB+pm/sN0C93yKHcXSzsjIoYH7kxzWaqvhcM="
+BW2_ST_LINE = "$bitwarden2$*600000*YWxpY2UuYncydGVzdEBleGFtcGxlLmNvbQ==*" \
+              "b85f95c4d9c88d41bef3b573cab457c6*" \
+              "5b5d07b9c79107ea66fec3740bddf22877174b3b23228607ee4c7359aaaf85c3*" \
+              "5740fe12824be5d5304eb4582966d5a4d7216e8c1eb8b7dcdd27822bcd7cafa5fec6d86578e3eead4089523c08666d7befaf02d5139ddbe8a40143501b13ea906cf434d68e7641c44272b19fd7eda048"
+
+
+def _check_producer_vector():
+    """If the producer vectors are checked out next to the extractor repo,
+    the embedded 90065 fixture constants must match them byte-exact."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.normpath(os.path.join(
+        here, "..", "..", "_research", "bitwarden", "producer",
+        "vectors.json"))
+    if not os.path.isfile(path):
+        return
+    with open(path, "r", encoding="utf-8") as f:
+        st = json.load(f)["selftest"]
+    assert st["email_raw"] == BW2_ST_EMAIL_RAW, "producer email_raw drift"
+    assert st["email_salt"] == BW2_ST_EMAIL, "producer email_salt drift"
+    assert st["iterations"] == BW2_ST_ITER, "producer iterations drift"
+    assert st["iv_hex"] == BW2_ST_IV_HEX, "producer iv drift"
+    assert st["mac_hex"] == BW2_ST_MAC_HEX, "producer mac drift"
+    assert st["ct_hex"] == BW2_ST_CT_HEX, "producer ct drift"
+    assert st["encstring"] == BW2_ST_ENCSTRING, "producer encstring drift"
+    assert st["hashline"] == BW2_ST_LINE, "producer hashline drift"
+
+
 def _fixture_current():
     """2026.9+ shape: no masterKeyHash anywhere, only the
-    master-key-wrapped user key — no mode-23400 line can be built."""
+    master-key-wrapped user key — emits the mode-90065 line. The account
+    record holds the RAW email (mixed case, trailing space); the line
+    must carry the normalized form."""
     return {
         "global_account_activeAccountId": ST_USER_ID,
-        "global_account_accounts": {ST_USER_ID: {"email": ST_EMAIL}},
+        "global_account_accounts": {ST_USER_ID: {"email": BW2_ST_EMAIL_RAW}},
         "user_%s_kdfConfig_kdfConfig" % ST_USER_ID: {
-            "kdfType": 0, "iterations": ST_ITER},
+            "kdfType": 0, "iterations": BW2_ST_ITER},
         "user_%s_masterPasswordUnlock_masterPasswordUnlockKey"
         % ST_USER_ID: {
-            "salt": ST_EMAIL,
-            "kdf": {"kdfType": 0, "iterations": ST_ITER},
-            "masterKeyWrappedUserKey":
-                "2.%s|%s|%s" % (ST_KEYHASH, ST_KEYHASH, ST_KEYHASH)},
+            "salt": BW2_ST_EMAIL,
+            "kdf": {"kdfType": 0, "iterations": BW2_ST_ITER},
+            "masterKeyWrappedUserKey": BW2_ST_ENCSTRING},
     }
+
+
+def _fixture_current_variant(encstring="KEEP", kdf="KEEP",
+                             drop_unlock=False, wrapped="KEEP"):
+    """_fixture_current with one aspect altered (EncString edge cases,
+    Argon2, missing unlock record, legacy wrapped-key fallback)."""
+    base = _fixture_current()
+    ukey = ("user_%s_masterPasswordUnlock_masterPasswordUnlockKey"
+            % ST_USER_ID)
+    if encstring != "KEEP":
+        base[ukey]["masterKeyWrappedUserKey"] = encstring
+    if kdf != "KEEP":
+        base["user_%s_kdfConfig_kdfConfig" % ST_USER_ID] = kdf
+    if drop_unlock:
+        del base[ukey]
+    if wrapped != "KEEP":
+        base["user_%s_masterPassword_masterKeyEncryptedUserKey"
+             % ST_USER_ID] = wrapped
+    return base
 
 
 def _varint_bytes(value):
@@ -1382,6 +1583,13 @@ def self_test():
         == ST_EMAIL_B64
     assert base64.b64decode(ST_KEYHASH) == bytes(range(32))
 
+    # --- 90065 line assembly matches the producer vector byte-exact
+    _check_producer_vector()
+    assert format_bitwarden2(BW2_ST_EMAIL, BW2_ST_ITER,
+                             bytes.fromhex(BW2_ST_IV_HEX),
+                             bytes.fromhex(BW2_ST_MAC_HEX),
+                             bytes.fromhex(BW2_ST_CT_HEX)) == BW2_ST_LINE
+
     # --- every storage generation parses to the same line
     for fixture in (_fixture_new(), _fixture_mid(), _fixture_old()):
         out = extract_from_mapping(fixture, [])
@@ -1391,13 +1599,72 @@ def self_test():
     assert base64.b64encode(ST_EMAIL2.encode("ascii")).decode() \
         == ST_EMAIL2_B64
     multi = extract_from_mapping(_fixture_multi(), [])
-    assert {line for line, _label in multi} == {ST_LINE, ST_LINE2}, multi
+    assert {line for line, _label, _mode in multi} \
+        == {ST_LINE, ST_LINE2}, multi
 
-    # --- 2026.9+ shape (unlock data only): no line, explicit note
+    # --- 2026.9+ shape (unlock record only): mode-90065 line, byte-exact,
+    # email normalized from the account record
+    out = extract_from_mapping(_fixture_current(), [])
+    assert [(line, mode) for line, _label, mode in out] \
+        == [(BW2_ST_LINE, MODE_BITWARDEN2)], out
+
+    # --- legacy bare wrapped key (masterKeyEncryptedUserKey) also yields
+    # the 90065 line when no unlock record/hash exists
+    out = extract_from_mapping(
+        _fixture_current_variant(drop_unlock=True,
+                                 wrapped=BW2_ST_ENCSTRING), [])
+    assert [(line, mode) for line, _label, mode in out] \
+        == [(BW2_ST_LINE, MODE_BITWARDEN2)], out
+
+    # --- EncString edge cases: note, never emit, never crash
+    b64_16 = base64.b64encode(b"\x00" * 16).decode()
+    b64_20 = base64.b64encode(b"\x00" * 20).decode()
+    b64_32 = base64.b64encode(b"\x00" * 32).decode()
+    for bad_enc, why in (
+            ("0.%s|%s" % (b64_16, b64_32), "type 0"),       # no MAC
+            ("7.%s" % b64_32, "type"),                     # COSE
+            ("2.%s|%s" % (b64_16, b64_32), "fields"),      # mac missing
+            ("2.@@@|@@@|@@@", "base64"),                   # bad base64
+            ("2.%s|%s|%s" % (b64_16, b64_20, b64_32),
+             "multiple of 16"),                            # ct not block-aligned
+            ("2.%s|%s|%s" % (b64_32, b64_32, b64_32),
+             "iv"),                                        # iv 32 bytes
+            ("2.%s|%s|%s" % (b64_16, b64_32, b64_16),
+             "mac"),                                       # mac 16 bytes
+            ("2.%s|%s|%s" % (b64_16,
+                             base64.b64encode(b"\x00" * 208).decode(),
+                             b64_32), "limit"),            # ct over module cap
+            (None, "not a string")):
+        notes = []
+        assert extract_from_mapping(
+            _fixture_current_variant(encstring=bad_enc), notes) == [], why
+        assert any("malformed" in n for n in notes), (why, notes)
+
+    # --- neither masterKeyHash nor unlock/wrapped key: explicit note
     notes = []
-    assert extract_from_mapping(_fixture_current(), notes) == []
+    assert extract_from_mapping(
+        _fixture_current_variant(drop_unlock=True), notes) == []
     assert any("no longer stores the master password hash" in n
                for n in notes), notes
+
+    # --- Argon2 + unlock record: note, never emitted (90065 is PBKDF2-only)
+    notes = []
+    assert extract_from_mapping(_fixture_current_variant(
+        kdf={"kdfType": 1, "iterations": 3, "memory": 64,
+             "parallelism": 4}), notes) == []
+    assert any("Argon2" in n for n in notes), notes
+
+    # --- same-account dedupe (gotcha #47): one verifier per
+    # (mode, params, email) — per-device IVs must not multiply lines
+    other = BW2_ST_LINE.replace(BW2_ST_IV_HEX, "00" + BW2_ST_IV_HEX[2:])
+    assert _dedupe_key(BW2_ST_LINE) == _dedupe_key(other)
+    assert _dedupe_key(BW2_ST_LINE) != _dedupe_key(
+        BW2_ST_LINE.replace("600000", "100000", 1))
+    assert _dedupe_key(BW2_ST_LINE) != _dedupe_key(
+        BW2_ST_LINE.replace("YWxpY2UuYncydGVzdEBleGFtcGxlLmNvbQ==",
+                            "c2Vjb25kQGV4YW1wbGUuY29t"))
+    assert _dedupe_key(ST_LINE) != _dedupe_key(ST_LINE2)
+    assert _dedupe_key(ST_LINE) == _dedupe_key(ST_LINE)
 
     # --- Argon2 accounts are skipped with a note, never emitted
     argon = _fixture_new()
@@ -1451,7 +1718,8 @@ def self_test():
         res = scan_leveldb(db)
     assert [h["hash"] for h in res["hashes"]] == [ST_LINE], res
 
-    # --- end-to-end: synthetic Chromium LevelDB, 2026.9+ keys -> note
+    # --- end-to-end: synthetic Chromium LevelDB, 2026.9+ unlock record
+    # -> byte-exact mode-90065 line
     current_era = _fixture_current()
     with tempfile.TemporaryDirectory() as td:
         db = os.path.join(td, "db")
@@ -1459,6 +1727,40 @@ def self_test():
         _write_log(os.path.join(db, "000003.log"), [
             (k.encode(), b"\x01" + json.dumps(v).encode())
             for k, v in current_era.items()])
+        res = scan_leveldb(db)
+    assert [(h["hash"], h["mode"]) for h in res["hashes"]] \
+        == [(BW2_ST_LINE, MODE_BITWARDEN2)], res
+
+    # --- end-to-end: synthetic desktop data.json, 2026.9+ unlock record
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "data.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(_fixture_current(), f)
+        res = scan_data_json(p)
+    assert [(h["hash"], h["mode"]) for h in res["hashes"]] \
+        == [(BW2_ST_LINE, MODE_BITWARDEN2)], res
+
+    # --- end-to-end: synthetic Firefox IndexedDB, 2026.9+ unlock record
+    with tempfile.TemporaryDirectory() as td:
+        profile = os.path.join(td, "profile.default")
+        idb = os.path.join(profile, "storage", "default",
+                           "moz-extension+++fake-uuid^userContextId=1",
+                           "idb")
+        os.makedirs(idb)
+        _write_idb_db(os.path.join(idb, "store.sqlite"),
+                      _fixture_current())
+        res = scan_firefox_profile(profile)
+    assert [(h["hash"], h["mode"]) for h in res["hashes"]] \
+        == [(BW2_ST_LINE, MODE_BITWARDEN2)], res
+
+    # --- end-to-end: synthetic Chromium LevelDB, neither hash nor
+    # unlock key -> explicit note
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (k.encode(), b"\x01" + json.dumps(v).encode())
+            for k, v in _fixture_current_variant(drop_unlock=True).items()])
         res = scan_leveldb(db)
     assert res["hashes"] == [], res
     assert res["note"] and "no longer stores the master password hash" \
@@ -1589,10 +1891,13 @@ def main():
     lines = []
     box = ["Successfully extracted!", ""]
     seen = set()
+    dupes = 0
     for path, where, h, mode in all_hashes:
-        if h in seen:
+        key = _dedupe_key(h)
+        if key in seen:
+            dupes += 1
             continue
-        seen.add(h)
+        seen.add(key)
         box.append("[Directory] %s (%s)" % (path, where))
         _hl = "[Hash] %s" % h
         if (not sys.stdout.isatty()) \
@@ -1603,6 +1908,9 @@ def main():
         box.append("[Mode] %d" % mode)
         box.append("")
         lines.append(h)
+    if dupes:
+        print("note: skipped %d duplicate same-account verifier(s) — one "
+              "per account is enough" % dupes, file=sys.stderr)
 
     output = args.output or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), OUTPUT_NAME)

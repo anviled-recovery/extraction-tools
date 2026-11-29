@@ -1,23 +1,24 @@
 # <img width="28" height="28" alt="Bitwarden" src="https://avatars.githubusercontent.com/u/15990069?v=4" /> Bitwarden extractor
 
-Extracts the master-password verifier from the Bitwarden desktop app and browser extension. Cracked with the stock hashcat mode:
+Extracts the master-password verifier from the Bitwarden desktop app and browser extension. Two verifier generations are covered:
 
 | Mode | Format | Meaning |
 | --- | --- | --- |
-| `23400` | `$bitwarden$2*<iterations>*2*<base64 email>*<base64 hash>` | **Verifier**: PBKDF2-HMAC-SHA256 master-password hash stored locally by every Bitwarden client |
+| `23400` | `$bitwarden$2*<iterations>*2*<base64 email>*<base64 hash>` | **Verifier (clients ≤ 2026.8)**: PBKDF2-HMAC-SHA256 master-password hash stored locally — stock hashcat mode |
+| `90065` | `$bitwarden2$*<iterations>*<base64 email>*<iv hex>*<mac hex>*<ct hex>` | **Verifier (clients 2026.9+)**: HMAC-SHA256 over the master-key-wrapped user key — anviled custom mode, cracked by the service |
 
-**Coverage note — PBKDF2 accounts only, and clients up to 2026.8.** Bitwarden's default (and by far most common) KDF is PBKDF2-SHA256. Accounts that were switched to **Argon2id** (an opt-in setting introduced in 2023) cannot be cracked with mode 23400; the extractor detects them and says so instead of emitting a useless line. Separately, **Bitwarden 2026.9+ no longer stores the master password hash locally** (only the master-key-wrapped user key persists, which mode 23400 cannot use). Accounts first logged into on 2026.9+ are therefore not extractable; profiles used with earlier versions usually still carry the stored hash, which the extractor harvests.
+**Coverage note — PBKDF2 accounts only.** Bitwarden's default (and by far most common) KDF is PBKDF2-SHA256. Accounts that were switched to **Argon2id** (an opt-in setting introduced in 2023) cannot be cracked with either mode; the extractor detects them and says so instead of emitting a useless line. The era story: **Bitwarden 2026.9+ no longer stores the master password hash locally** (bitwarden/clients PR #19277) — the only verifier material that persists is the master-key-wrapped user key, which is exactly what the mode-90065 line carries, so current accounts remain recoverable. Profiles used with earlier versions usually still carry the stored hash as well; the extractor harvests both.
 
 ## How Bitwarden protects your vault
 
-Your master password is turned into the vault key with **PBKDF2-HMAC-SHA256**, using your **account email** as the salt and your account's iteration count (default 600,000 today). Bitwarden apps up to 2026.8 then stretch that key one more time into a 32-byte **master password hash** and keep it locally so they can unlock offline without asking the server. That stored verifier — plus the email and the iteration count — is exactly what a password guess can be checked against, and exactly what the hash line contains. (2026.9+ clients verify the password by decrypting the stored vault key instead of comparing a hash, so no hash line exists for accounts that only ever used those versions.) Your vault items (logins, notes, cards) are encrypted separately and are never touched.
+Your master password is turned into the vault key with **PBKDF2-HMAC-SHA256**, using your **account email** as the salt and your account's iteration count (default 600,000 today). Bitwarden apps up to 2026.8 then stretch that key one more time into a 32-byte **master password hash** and keep it locally so they can unlock offline without asking the server. That stored verifier — plus the email and the iteration count — is exactly what a password guess can be checked against, and exactly what the hash line contains. **2026.9+ clients verify the password differently**: they store the vault key *wrapped* (encrypted) under the master key, with an HMAC-SHA256 tag over it — a password guess is checked by recomputing that tag. The wrapped blob (IV, tag, ciphertext of the random vault key) plus the email and iterations is exactly what the mode-90065 line contains. Your vault items (logins, notes, cards) are encrypted separately and are never touched.
 
 ## What it does
 
 - Finds Bitwarden storage automatically:
   - **Desktop app** — `data.json` in the standard Bitwarden folder (Windows `%APPDATA%\Bitwarden`, macOS `~/Library/Application Support/Bitwarden`, Linux `~/.config/Bitwarden`; Microsoft Store, Mac App Store, Flatpak and Snap variants included).
   - **Browser extension** — the extension storage of Chrome, Edge, Brave, Vivaldi, Opera and Firefox, all generations of the on-disk layout (2019-era single account, multi-account, and the 2024+ state-provider format, across every stored account — not just the active one).
-- Emits one hash line per account, labeled `[Mode] 23400`.
+- Emits one hash line per account and verifier generation, labeled `[Mode] 23400` (≤ 2026.8 stored hash) or `[Mode] 90065` (2026.9+ wrapped user key). Duplicate same-account verifiers from multiple browsers/apps are folded into one.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (browser storage is copied to a temporary folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 
@@ -49,8 +50,9 @@ Your master password is turned into the vault key with **PBKDF2-HMAC-SHA256**, u
 
 - **"No Bitwarden installations detected on this machine."** — the desktop app or extension must have been used (and logged into) on this machine. Portable apps are not auto-detected — run again and choose **Manual**.
 - **"no Bitwarden login data found (the user is probably logged out…)"** — the storage is there, but it holds no verifier. Log into Bitwarden once on this machine, then run the extractor again.
-- **"uses Argon2id … skipped"** — this account was switched to the Argon2id KDF, which stock hashcat mode 23400 does not cover. Contact us to discuss options.
-- **"this Bitwarden version (2026.9+) no longer stores the master password hash locally … skipped"** — the account was only ever used with a current Bitwarden client, which keeps no offline password hash; what persists (the master-key-wrapped vault key) cannot be cracked with mode 23400. If Bitwarden was also used on another machine or an older version, run the extractor there. Otherwise contact us.
+- **"uses Argon2id … skipped"** — this account was switched to the Argon2id KDF, which neither supported mode covers. Contact us to discuss options.
+- **"this Bitwarden version (2026.9+) no longer stores the master password hash locally, and no master-key-wrapped user key record was found … skipped"** — the storage holds neither verifier generation for this account, which normally means it is logged out on this machine (both records are cleared on logout). Log into Bitwarden here once, then run the extractor again. If the account was also used on another machine, run the extractor there too.
+- **"the master-key-wrapped user key is malformed (…) skipped"** — the 2026.9+ unlock record is present but not in the expected shape (the note says why: legacy type-0 blob without a MAC, bad base64, unexpected field count or size). Nothing is emitted for a record the cracker would reject. Send us the note text — we will guide you through a manual extraction.
 - **"could not copy … close the browser and run again"** — the browser had the storage locked; close it fully and retry.
 
 ## Support flags
@@ -66,4 +68,4 @@ Usually not needed — for guided support sessions only:
 
 ## Security
 
-Never send the Bitwarden storage itself — only the hash line. The line carries your account email (it is the KDF salt — the format cannot work without it), the iteration count and the 32-byte verifier: a harmless sample that can verify a password but exposes nothing on its own. Your vault items are never read into the line.
+Never send the Bitwarden storage itself — only the hash line. The line carries your account email (it is the KDF salt — the format cannot work without it), the iteration count and the verifier sample: the 32-byte stored hash (mode 23400), or the IV + HMAC tag + ciphertext of your *randomly generated* vault key (mode 90065). Either is a harmless sample that can verify a password guess but exposes nothing on its own — no vault item, no seed phrase, nothing you chose is ever read into the line.
