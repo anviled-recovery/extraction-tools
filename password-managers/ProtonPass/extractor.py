@@ -786,13 +786,18 @@ def _msix_candidates():
     local = os.environ.get("LOCALAPPDATA",
                            os.path.join(os.path.expanduser("~"),
                                         "AppData", "Local"))
+    # the Electron app uses a named session partition (persist:app), so
+    # localStorage lives under Proton Pass\Partitionspp (pass-desktop
+    # main.ts) — glob both the plain and the partitioned layout
+
     for name in ("Proton Pass", "ProtonPass"):
-        for lvl in _glob.glob(os.path.join(
-                local, "Packages", "*", "LocalCache", "Roaming",
-                name, LS_NAME, "leveldb")):
-            if os.path.isdir(lvl):
-                out.append({"path": lvl,
-                            "where": "Proton Pass desktop app (MSIX)"})
+        for mid in ((), ("Partitions", "app")):
+            pat = os.path.join(local, "Packages", "*", "LocalCache",
+                               "Roaming", name, *mid, LS_NAME, "leveldb")
+            for lvl in _glob.glob(pat):
+                if os.path.isdir(lvl):
+                    out.append({"path": lvl,
+                                "where": "Proton Pass desktop app (MSIX)"})
     return out
 
 
@@ -839,6 +844,22 @@ def find_stores():
                             stack.append((entry.path, depth + 1))
             except OSError:
                 continue
+    home = os.path.expanduser("~")
+    if platform.system() == "Windows":
+        parts = [os.environ.get("APPDATA",
+                                os.path.join(home, "AppData", "Roaming"))]
+    elif platform.system() == "Darwin":
+        parts = [os.path.join(home, "Library", "Application Support")]
+    else:
+        parts = [os.path.join(home, ".config")]
+    for root in parts:
+        lvl = os.path.join(root, "Proton Pass", "Partitions", "app",
+                           LS_NAME, "leveldb")
+        if os.path.isdir(lvl) and lvl not in seen:
+            seen.add(lvl)
+            found.append({"path": lvl,
+                          "where": "Proton Pass desktop app"})
+
     for profile in _firefox_profiles_with_records(lambda k: k == "ps"):
         found.append({"path": profile,
                       "where": "Firefox, %s" % os.path.basename(profile),
