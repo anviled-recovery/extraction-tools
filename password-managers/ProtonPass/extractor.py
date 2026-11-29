@@ -776,7 +776,7 @@ def browser_label_for(les_path):
 
 
 def _msix_candidates():
-    """MSIX-packaged desktop app: the sandbox redirects the data dir to
+    r"""MSIX-packaged desktop app: the sandbox redirects the data dir to
     %LOCALAPPDATA%\Packages\<PackageFamilyName>\LocalCache\Roaming.
     -> [{'path', 'where'}]"""
     out = []
