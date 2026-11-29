@@ -117,6 +117,15 @@ def format_dashlane6_pbkdf2(iters, salt, iv, tag, ct):
         iters, salt.hex(), iv.hex(), tag.hex(), ct.hex())
 
 
+def _verifier_key(hash_line, mode):
+    """One offline verifier per (mode, KDF params, salt) cracks the whole
+    account: every client of the SAME account seals its localKey under the
+    same derivation salt (the per-account CryptoFixedSalt), so a second
+    record from another device adds nothing — and hashcat refuses a run
+    whose hashes share a salt. Key = mode + the line through the salt field."""
+    return (mode, "*".join(hash_line.split("*")[:6]))
+
+
 # ---------------------------------------------------------------- extraction
 # --- modern localKey blob parsing ------------------------------------------
 
@@ -181,6 +190,14 @@ def parse_localkey_blob(blob, where, notes):
         notes.append("%s: implausible salt/iv length in marker (%d/%d) - "
                      "skipped" % (where, salt_len, iv_len))
         return None
+    if iv_len != 16:
+        # AES-CBC needs a one-block iv; any other ivLen is a variant the
+        # modules (and the real clients) cannot work with - skip honestly
+        # rather than emit a line hashcat would reject.
+        notes.append("%s: ivLen %d in marker (AES-CBC iv is one 16-byte "
+                     "block) - no module for this variant, skipped"
+                     % (where, iv_len))
+        return None
     rest = blob[m.end():]
     if len(rest) < salt_len + iv_len + 32 + 16:
         notes.append("%s: localKey blob too short (%d bytes) - skipped"
@@ -194,10 +211,15 @@ def parse_localkey_blob(blob, where, notes):
         notes.append("%s: ciphertext is not a whole number of AES blocks - "
                      "skipped" % where)
         return None
+    if len(ct) > 192:
+        notes.append("%s: ciphertext too long for the modules (%d bytes, "
+                     "max 192) - skipped" % (where, len(ct)))
+        return None
     if kdf == "argon2d":
-        if not (1 <= t <= 64 and 8 <= m_kib <= 16777216 and 1 <= p <= 64):
-            notes.append("%s: implausible Argon2 parameters (t=%d m=%d "
-                         "p=%d) - skipped" % (where, t, m_kib, p))
+        if not (1 <= t <= 64 and 8 <= m_kib <= 1048576 and 1 <= p <= 32):
+            notes.append("%s: Argon2 parameters outside module support "
+                         "(t=%d m=%dKiB p=%d) - skipped"
+                         % (where, t, m_kib, p))
             return None
         return (MODE_DL6_ARGON2D,
                 format_dashlane6_argon2d(t, m_kib, p, salt, iv, tag, ct),
@@ -1887,6 +1909,70 @@ ST_CLI_LINE = (
     "*f3ad44dfe28156b7db1d6b82670580788db2747c254d1a3157d4fb7df0430e3c"
     "29b38f4ade8f92d05f3af326d5a967bf")
 
+# Audit fixtures (GPU-validated on the server): non-default KDF params,
+# non-16 salt, maximum ct (192 bytes). Same chain as the producer vectors,
+# built with argon2-cffi / hashlib / pycryptodome (_scratch/dl6audit).
+ST_A2_T5_M65536_P4_B64 = ("JDEkYXJnb24yZCQxNiQ1JDY1NTM2JDQkYWVzMjU2JGNiY2htYWMkMTYk"
+                        "nXNR1ZIC2w9XfogHUV+nmRenHwAJ7GfCl/z1xM2uvDzlFharVB7kNeZlh"
+                        "u3olO29bHjlN22i6+uiovLAD1rZylBmh+z6263ztzuXSkS6rYXudQyT"
+                        "GO5dNWbOmbwS1yNtlSyK6e69uaBuif3RVumx3cBMUip7F/PKv+RXtJN"
+                        "ot3/RvwsO143tZtx8DxNf3nt7eVDL88sg46rnMH5VNWnd+w==")
+ST_A2_T5_M65536_P4_LINE = (
+    "$dashlane6$*argon2d*5*65536*4*9d7351d59202db0f577e8807515fa799*17a71f0009ec6"
+    "7c297fcf5c4cdaebc3c*e51616ab541ee435e66586ede894edbd6c78e5376da2ebeba2a2f2c0"
+    "0f5ad9ca*506687ecfadbadf3b73b974a44baad85ee750c9318ee5d3566ce99bc12d7236d952"
+    "c8ae9eebdb9a06e89fdd156e9b1ddc04c522a7b17f3cabfe457b49368b77fd1bf0b0ed78ded6"
+    "6dc7c0f135fde7b7b7950cbf3cb20e3aae7307e553569ddfb")
+ST_A3_T2_M1024_P1_B64 = ("JDEkYXJnb24yZCQxNiQyJDEwMjQkMSRhZXMyNTYkY2JjaG1hYyQxNiR"
+                        "zejAlbTZwoAEdKXwJxJQE0LASykYr9SO7W2e7PxXEjiSBQawjf4OsTM/H"
+                        "2I9RyD93XdH/QtizjfqClSHrBcPnugq/AZLcYIYUDg2lBy07sK7W1+HbC"
+                        "mn0nfnfkktz29p3hNiyCnViSgJgPI5esOtqsQJwv2RSHwWgptP0lvuxmQ"
+                        "RAgLnluJ7wQYCUsMieHJqGLFFXZvyNSjzds8Ta940MPRwI8b8qHW012OU"
+                        "I4LQPTdJyUE2UmAoY6kE7x6XgZ7f901/MjHQEiepKVXuqH6+5m8cx4Rc9"
+                        "ZzvWxf31VIZRTmLOMNSTsFFFctuOpFoe23giFy1oZH0XW4gx8u+0Q6kW")
+ST_A3_T2_M1024_P1_LINE = (
+    "$dashlane6$*argon2d*2*1024*1*737a30256d3670a0011d297c09c49404*d0b012ca462bf5"
+    "23bb5b67bb3f15c48e*248141ac237f83ac4ccfc7d88f51c83f775dd1ff42d8b38dfa829521e"
+    "b05c3e7*ba0abf0192dc6086140e0da5072d3bb0aed6d7e1db0a69f49df9df924b73dbda7784"
+    "d8b20a75624a02603c8e5eb0eb6ab10270bf64521f05a0a6d3f496fbb199044080b9e5b89ef0"
+    "418094b0c89e1c9a862c515766fc8d4a3cddb3c4daf78d0c3d1c08f1bf2a1d6d35d8e508e0b4"
+    "0f4dd272504d94980a18ea413bc7a5e067b7fdd35fcc8c740489ea4a557baa1fafb99bc731e1"
+    "173d673bd6c5fdf55486514e62ce30d493b0514572db8ea45a1edb7822172d68647d175b8831"
+    "f2efb443a916")
+ST_A6_T3_SALT32_B64 = ("JDEkYXJnb24yZCQzMiQzJDMyNzY4JDIkYWVzMjU2JGNiY2htYWMkMTYk"
+                       "9H5pErB5tKfTn+70Dbk5DMhVA1Yq0rlb8s8nKKW/WtYOnEUQpSP7WcqbG"
+                       "f3KxdNi76sNeqjcpCoiKazluSX4OC9IRBqJxOy6xp8OSGII8nyPbCgglC"
+                       "/AMZLN2sM55Ssuyhkg/cSFK5+9HbVHWniXWXDyi80LwjkCf7lRck5wQa5p"
+                       "2UDbgazLh2DxOi39It4UWBp2fvgCHt+0L60XqHJQiw==")
+ST_A6_T3_SALT32_LINE = (
+    "$dashlane6$*argon2d*3*32768*2*f47e6912b079b4a7d39feef40db9390cc85503562ad2b9"
+    "5bf2cf2728a5bf5ad6*0e9c4510a523fb59ca9b19fdcac5d362*efab0d7aa8dca42a2229ace5"
+    "b925f8382f48441a89c4ecbac69f0e486208f27c*8f6c2820942fc03192cddac339e52b2eca1"
+    "920fdc4852b9fbd1db5475a78975970f28bcd0bc239027fb951724e7041ae69d940db81accb8"
+    "760f13a2dfd22de14581a767ef8021edfb42fad17a872508b")
+ST_P2_150000_B64 = ("JDEkcGJrZGYyJDE2JDE1MDAwMCRzaGEyNTYkYWVzMjU2JGNiY2htYWMkMTYk"
+                    "lYQ5V9EoUZE2pxLZlVkDgAMeCIx4B1/uNldgJ7ZyDLd4TWLrLHNkVvzmk"
+                    "qX5bCUeJxft00rdq66xDsyXgNvDAo2xy73vSmv6QkL/+JIQ6xqa/nJFbD"
+                    "qqK5I6Ds0VKGmkjvUSibcAlKfC67kEzmA0+lmqp8TxUie2+km+ftJPZAY"
+                    "BFQsJ0BXxzH+q4yUQ8QCM")
+ST_P2_150000_LINE = (
+    "$dashlane6$*pbkdf2-sha256*150000*0*0*95843957d128519136a712d995590380*031e08"
+    "8c78075fee36576027b6720cb7*784d62eb2c736456fce692a5f96c251e2717edd34addabaeb"
+    "10ecc9780dbc302*8db1cbbdef4a6bfa4242fff89210eb1a9afe72456c3aaa2b923a0ecd1528"
+    "69a48ef51289b70094a7c2ebb904ce6034fa59aaa7c4f15227b6fa49be7ed24f640601150b09"
+    "d015f1cc7faae32510f1008c")
+ST_P4_SALT24_B64 = ("JDEkcGJrZGYyJDI0JDIwMDAwMCRzaGEyNTYkYWVzMjU2JGNiY2htYWMkMTYk"
+                    "TT1WmljV8Cb/7qL93Zi83XeCi8a4CrbtxlpTH83XAqZbRNjtGMKU25uVT"
+                    "/i73VFQiWSV4WdWOVzOqrW/xXckmiLDdSQU2hiaU7yvnVnPEUaqvjfNsK"
+                    "63ZF2t5st6nHYczk+VLpcnPiB8cWnwq4PhugrL9HBWIh+0K1afBaJxD4b"
+                    "Kw8pkbyZV2A==")
+ST_P4_SALT24_LINE = (
+    "$dashlane6$*pbkdf2-sha256*200000*0*0*4d3d569a58d5f026ffeea2fddd98bcdd77828bc"
+    "6b80ab6ed*c65a531fcdd702a65b44d8ed18c294db*9b954ff8bbdd5150896495e16756395cc"
+    "eaab5bfc577249a22c3752414da189a*53bcaf9d59cf1146aabe37cdb0aeb7645dade6cb7a9c"
+    "761cce4f952e97273e207c7169f0ab83e1ba0acbf47056221fb42b569f05a2710f86cac3ca64"
+    "6f2655d8")
+
 # 40-byte structured-clone blob header from a live Firefox profile sample
 # (extract_json_value finds the JSON positionally)
 FF_IDB_HEADER = bytes.fromhex(
@@ -1923,9 +2009,12 @@ def _write_log(path, entries):
         f.write(bytes(out))
 
 
-def _write_idb_db(path, records):
+def _write_idb_db(path, records, raw=False):
     """Synthetic Firefox IndexedDB sqlite (object_store 'store') holding
-    the given {key_name: json_value} records — Firefox-path fixture."""
+    the given {key_name: json_value} records — Firefox-path fixture. With
+    raw=True the value is stored as a bare string (the structured-clone
+    single-string shape of the live Firefox localKey capture, which only
+    _sc_string_value can read) instead of a JSON-encoded string."""
     con = sqlite3.connect(path)
     try:
         con.execute("CREATE TABLE object_store "
@@ -1935,8 +2024,8 @@ def _write_idb_db(path, records):
         con.execute("INSERT INTO object_store (name) VALUES ('store')")
         for name, value in records.items():
             key = b"0" + bytes(b + 1 for b in name.encode())
-            blob = FF_IDB_HEADER + json.dumps(value).encode() \
-                + b"\x00" * 8 + b"\x13\x00\xff\xff"
+            payload = value.encode() if raw else json.dumps(value).encode()
+            blob = FF_IDB_HEADER + payload + b"\x00" * 8 + b"\x13\x00\xff\xff"
             con.execute("INSERT INTO object_data (key, data) "
                         "VALUES (?, ?)", (key, blob))
         con.commit()
@@ -2033,6 +2122,44 @@ def self_test():
            + "00" * 16 + "*" + "00" * 32 + "*" + "00" * 32)
     assert one and one[0] == MODE_DL6_PBKDF2 and one[1] == exp, one
 
+    # audit vectors: non-default t/m/p, max ct (192), salt != 16, pbkdf2
+    # iteration variants — all GPU-cracked on the server
+    for b64, mode, line in (
+            (ST_A2_T5_M65536_P4_B64, MODE_DL6_ARGON2D, ST_A2_T5_M65536_P4_LINE),
+            (ST_A3_T2_M1024_P1_B64, MODE_DL6_ARGON2D, ST_A3_T2_M1024_P1_LINE),
+            (ST_A6_T3_SALT32_B64, MODE_DL6_ARGON2D, ST_A6_T3_SALT32_LINE),
+            (ST_P2_150000_B64, MODE_DL6_PBKDF2, ST_P2_150000_LINE),
+            (ST_P4_SALT24_B64, MODE_DL6_PBKDF2, ST_P4_SALT24_LINE)):
+        one = parse_localkey_blob(base64.b64decode(b64), "user@example.com", [])
+        assert one and one[0] == mode and one[1] == line, (b64, one)
+
+    # module-contract guards: these must skip with a note, never emit a
+    # line the modules would reject
+    body48 = bytes(16) + bytes(16) + bytes(32) + bytes(48)
+    for bad_blob, frag in (
+            (b"$1$argon2d$16$3$32768$33$aes256$cbchmac$16$" + body48, "p=33"),
+            (b"$1$argon2d$16$0$32768$2$aes256$cbchmac$16$" + body48, "t=0"),
+            (b"$1$argon2d$16$3$32768$2$aes256$cbchmac$12$"
+             + bytes(16) + bytes(12) + bytes(32) + bytes(48), "ivLen 12"),
+            (b"$1$argon2d$4$3$32768$2$aes256$cbchmac$16$"
+             + bytes(4) + bytes(16) + bytes(32) + bytes(48), "salt/iv length"),
+            (b"$1$argon2d$16$3$32768$2$aes256$cbchmac$16$"
+             + bytes(16) + bytes(16) + bytes(32) + bytes(208), "too long"),
+            (b"$1$pbkdf2$16$500$sha256$aes256$cbchmac$16$" + body48, "500")):
+        notes = []
+        one = parse_localkey_blob(bad_blob, "x@y.z", notes)
+        assert one is None and notes and any(frag in n for n in notes), \
+            (frag, one, notes)
+
+    # one verifier per (mode, params, salt): the extension and macOS
+    # records of one account share the derivation salt
+    assert _verifier_key(ST_EXT_ARGON2D_LINE, MODE_DL6_ARGON2D) == \
+        _verifier_key(ST_APPLE_RAW_LINE, MODE_DL6_ARGON2D)
+    assert _verifier_key(ST_CLI_LINE, MODE_DL6_ARGON2D) != \
+        _verifier_key(ST_EXT_ARGON2D_LINE, MODE_DL6_ARGON2D)
+    assert _verifier_key(ST_EXT_PBKDF2_LINE, MODE_DL6_PBKDF2) != \
+        _verifier_key(ST_EXT_ARGON2D_LINE, MODE_DL6_ARGON2D)
+
     # skip-with-note cases
     notes = []
     blob = b"$1$pbkdf2$16$200000$sha512$aes256$cbchmac$16$" + body
@@ -2055,6 +2182,9 @@ def self_test():
     # localStorage shape: '_<origin>\x00\x01<name>' + 0x01-prefixed utf8
     ls_key = (b"_chrome-extension://" + DASHLANE_EXTENSION_ID.encode()
               + b"\x00\x01user@gmail.com.localKey.v1")
+    # a second account with non-default KDF params (audit vector)
+    ls_key2 = (b"_chrome-extension://" + DASHLANE_EXTENSION_ID.encode()
+               + b"\x00\x01audit2@gmail.com.localKey.v1")
     # chrome.storage.local shape: plain name + 0x01-prefixed JSON string
     les_key = b"user@gmail.com.localKey.v1"
     with tempfile.TemporaryDirectory() as td:
@@ -2062,6 +2192,7 @@ def self_test():
         os.mkdir(db)
         _write_log(os.path.join(db, "000003.log"), [
             (ls_key, b"\x01" + ST_EXT_ARGON2D_B64.encode()),
+            (ls_key2, b"\x01" + ST_A2_T5_M65536_P4_B64.encode()),
             (les_key, b"\x01" + json.dumps(ST_EXT_PBKDF2_B64).encode()),
             (b"user@gmail.com.localSettings.v1",
              b"\x01not-a-localkey-record"),
@@ -2073,7 +2204,8 @@ def self_test():
         res = scan_leveldb_dir(db)
     hashes = {e["hash"]: e["mode"] for e in res["hashes"]}
     assert hashes == {ST_EXT_ARGON2D_LINE: MODE_DL6_ARGON2D,
-                      ST_EXT_PBKDF2_LINE: MODE_DL6_PBKDF2}, res
+                      ST_EXT_PBKDF2_LINE: MODE_DL6_PBKDF2,
+                      ST_A2_T5_M65536_P4_LINE: MODE_DL6_ARGON2D}, res
     assert "bad base64" in (res["note"] or ""), res["note"]
 
     # les-parent wrapper over two extension-id dirs
@@ -2143,21 +2275,32 @@ def self_test():
             f.write(bytes.fromhex(ST_APPLE_RAW_HEX))
         with open(os.path.join(session, "info.json"), "w") as f:
             f.write("{}")
+        # second session: non-default params + max-size ct (audit vector)
+        session2 = os.path.join(fiber,
+                                "audit3@example.com".encode().hex())
+        os.makedirs(session2)
+        with open(os.path.join(session2, "localKey"), "wb") as f:
+            f.write(base64.b64decode(ST_A3_T2_M1024_P1_B64))
         res = scan_fiber_dir(fiber)
-    assert [e["hash"] for e in res["hashes"]] == [ST_APPLE_RAW_LINE], res
-    assert res["hashes"][0]["mode"] == MODE_DL6_ARGON2D
+    hashes = sorted(e["hash"] for e in res["hashes"])
+    assert hashes == sorted([ST_APPLE_RAW_LINE, ST_A3_T2_M1024_P1_LINE]), res
+    assert all(e["mode"] == MODE_DL6_ARGON2D for e in res["hashes"])
 
     # ----------------- modern: dashlane-cli sqlite (stdlib sqlite3)
     with tempfile.TemporaryDirectory() as td:
         db_path = os.path.join(td, "userdata.db")
         _write_cli_db(db_path, [
             ("research@example.com", ST_CLI_B64, "email_token"),
+            ("audit-p2@example.com", ST_P2_150000_B64, "email_token"),
             ("otp2@example.com", ST_CLI_B64, "totp_login"),
             ("sso@example.com", ST_CLI_B64, "sso"),
         ])
         res = scan_cli_db(db_path)
-    assert [e["hash"] for e in res["hashes"]] == [ST_CLI_LINE], res
-    assert res["hashes"][0]["mode"] == MODE_DL6_ARGON2D
+    hashes = sorted(e["hash"] for e in res["hashes"])
+    assert hashes == sorted([ST_CLI_LINE, ST_P2_150000_LINE]), res
+    modes = {e["hash"]: e["mode"] for e in res["hashes"]}
+    assert modes[ST_CLI_LINE] == MODE_DL6_ARGON2D
+    assert modes[ST_P2_150000_LINE] == MODE_DL6_PBKDF2
     assert "otp2@example.com" in (res["note"] or ""), res["note"]
     assert "sso@example.com" in (res["note"] or ""), res["note"]
 
@@ -2173,6 +2316,20 @@ def self_test():
         res = scan_firefox_profile(profile)
     assert [e["hash"] for e in res["hashes"]] == [ST_EXT_ARGON2D_LINE], res
 
+    # Firefox structured-clone SINGLE-STRING shape (the live capture's
+    # shape): the value is a bare string, not JSON — only _sc_string_value
+    # can read it
+    with tempfile.TemporaryDirectory() as td:
+        profile = os.path.join(td, "profile.default")
+        idb = os.path.join(profile, "storage", "default",
+                           "moz-extension+++fake-uuid2", "idb")
+        os.makedirs(idb)
+        _write_idb_db(os.path.join(idb, "store.sqlite"), {
+            "audit3@gmail.com.localKey.v1": ST_A3_T2_M1024_P1_B64,
+        }, raw=True)
+        res = scan_firefox_profile(profile)
+    assert [e["hash"] for e in res["hashes"]] == [ST_A3_T2_M1024_P1_LINE], res
+
     # ----------------- modern: manual localKey file (raw + base64 text)
     with tempfile.TemporaryDirectory() as td:
         raw = os.path.join(td, "localKey")
@@ -2185,6 +2342,12 @@ def self_test():
             f.write(ST_CLI_B64 + "\n")
         res = scan_localkey_file(txt)
         assert [e["hash"] for e in res["hashes"]] == [ST_CLI_LINE], res
+        # non-16 salt (audit vector) through the base64-text shape
+        txt2 = os.path.join(td, "record2.txt")
+        with open(txt2, "w") as f:
+            f.write(ST_A6_T3_SALT32_B64 + "\n")
+        res = scan_localkey_file(txt2)
+        assert [e["hash"] for e in res["hashes"]] == [ST_A6_T3_SALT32_LINE], res
 
     # ----------------- modern: generic folder + empty dirs, no crashes
     with tempfile.TemporaryDirectory() as td:
@@ -2332,10 +2495,17 @@ def main():
     lines = []
     box = ["Successfully extracted!", ""]
     seen = set()
+    seen_verifiers = set()
+    dropped_verifier_dupes = 0
     for path, where, h, mode in all_hashes:
         if h in seen:
             continue
         seen.add(h)
+        vkey = _verifier_key(h, mode)
+        if vkey in seen_verifiers:
+            dropped_verifier_dupes += 1
+            continue
+        seen_verifiers.add(vkey)
         box.append("[File] %s (%s)" % (path, where))
         _hl = "[Hash] %s" % h
         if (not sys.stdout.isatty()) \
@@ -2359,6 +2529,12 @@ def main():
 
     box.append("Saved to %s" % output)
     print_box(box)
+    if dropped_verifier_dupes:
+        print("note: skipped %d additional localKey record(s) for account(s) "
+              "already covered above — every client of one account seals its "
+              "localKey under the same derivation salt, so one verifier per "
+              "account is enough (and hashcat refuses same-salt duplicates)"
+              % dropped_verifier_dupes, file=sys.stderr)
     return 0
 
 
