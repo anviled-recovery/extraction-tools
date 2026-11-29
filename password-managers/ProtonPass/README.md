@@ -14,7 +14,7 @@ When you enable the password app lock, Proton Pass derives a key from your passw
 
 ## What it does
 
-- Finds Proton Pass storage automatically:
+- Works with the desktop app (classic install and MSIX-packaged — the sandbox path under `Packages\<id>\LocalCache\Roaming` is auto-detected), Finds Proton Pass storage automatically:
   - **Desktop app** (Windows, macOS, Linux) — the app's local-storage LevelDB (`Proton Pass\Local Storage\leveldb` inside the app data folder). One hash line per signed-in account.
   - **Chromium browsers** (Chrome, Edge, Brave, Vivaldi, Opera, …) — the extension's settings store (`Local Extension Settings\ghmbeldphafepmbegfdlkpapadhbakde` inside the browser profile).
   - **Firefox** — the extension's IndexedDB storage inside each profile.

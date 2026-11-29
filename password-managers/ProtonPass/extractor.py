@@ -775,12 +775,33 @@ def browser_label_for(les_path):
     return parts[-2] if len(parts) >= 2 else les_path
 
 
+def _msix_candidates():
+    """MSIX-packaged desktop app: the sandbox redirects the data dir to
+    %LOCALAPPDATA%\Packages\<PackageFamilyName>\LocalCache\Roaming.
+    -> [{'path', 'where'}]"""
+    out = []
+    if platform.system() != "Windows":
+        return out
+    import glob as _glob
+    local = os.environ.get("LOCALAPPDATA",
+                           os.path.join(os.path.expanduser("~"),
+                                        "AppData", "Local"))
+    for name in ("Proton Pass", "ProtonPass"):
+        for lvl in _glob.glob(os.path.join(
+                local, "Packages", "*", "LocalCache", "Roaming",
+                name, LS_NAME, "leveldb")):
+            if os.path.isdir(lvl):
+                out.append({"path": lvl,
+                            "where": "Proton Pass desktop app (MSIX)"})
+    return out
+
+
 def find_stores():
     """-> [{'path', 'where'}] Proton Pass storage: the desktop app's
     localStorage LevelDB, Chromium extension-settings LevelDB directories,
     and Firefox profiles holding session records."""
-    found = []
-    seen = set()
+    found = _msix_candidates()
+    seen = set(s["path"] for s in found)
     for root in scan_roots():
         stack = [(root, 0)]
         while stack:
