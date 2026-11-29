@@ -683,6 +683,28 @@ def _localkey_key(key):
     return _login_from_key(key) is not None
 
 
+
+_B64_RUN_RE = re.compile(rb"[A-Za-z0-9+/]{40,}={0,2}")
+
+
+def _sc_string_value(data):
+    """Structured-clone blob holding ONE long string (e.g. a base64
+    localKey record): return the embedded base64 text. sc_fields cannot
+    parse these (the long string's content fakes field pairs), so take
+    the longest base64-charset run and decode it as text."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return None
+    best = None
+    for m in _B64_RUN_RE.finditer(bytes(data)):
+        if best is None or len(m.group(0)) > len(best):
+            best = m.group(0)
+    if best is None:
+        return None
+    try:
+        return best.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+
 def scan_firefox_profile(profile):
     """Dashlane localKey records from one Firefox profile (IndexedDB
     chrome.storage.local plus the DOM localStorage 'ls' store)."""
@@ -691,6 +713,8 @@ def scan_firefox_profile(profile):
     for key, data in _profile_records(profile, _localkey_key):
         login = _login_from_key(key) or key
         value = extract_json_value(data)
+        if not isinstance(value, str):
+            value = _sc_string_value(data)  # single-string sc blob
         if not isinstance(value, str):
             notes.append("%s: unreadable localKey value - skipped" % login)
             continue
