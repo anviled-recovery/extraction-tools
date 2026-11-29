@@ -172,6 +172,33 @@ def find_files():
     found = []
     seen = set()
 
+    # Enpass 6 (Qt) keeps the vault under the vendor's app-data dir, NOT
+    # Documents: <appdata>/Sinew Software Systems Pvt Ltd/Enpass/Enpass/
+    # Vaults/<name>/vault.enpassdb (verified on a live Windows install)
+
+    system = platform.system()
+    if system == "Windows":
+        appdatas = [os.environ.get("APPDATA", os.path.join(
+                        home, "AppData", "Roaming")),
+                    os.environ.get("LOCALAPPDATA", os.path.join(
+                        home, "AppData", "Local"))]
+    elif system == "Darwin":
+        appdatas = [os.path.join(home, "Library", "Application Support")]
+    else:
+        appdatas = [os.path.join(home, ".local", "share")]
+
+    for ad in appdatas:
+        vendor = os.path.join(ad, "Sinew Software Systems Pvt Ltd",
+                              "Enpass", "Enpass")
+        hits = []
+        if os.path.isdir(vendor):
+            _walk_candidates(vendor, _is_vault, 4, hits)
+        for p in sorted(hits):
+            seen.add(os.path.normpath(p))
+            found.append({"path": p,
+                          "where": "Enpass data folder, %s"
+                                   % _vault_label(p)})
+
     default_root = os.path.join(home, "Documents", "Enpass")
     hits = []
     if os.path.isdir(default_root):
