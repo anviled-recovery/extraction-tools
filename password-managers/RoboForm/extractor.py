@@ -648,6 +648,72 @@ def scan_profiles_root(root, include_backups=False):
     return {"hashes": entries, "note": note}
 
 
+def firefox_profile_dirs():
+    """Existing Firefox profile directories on this machine."""
+    system = platform.system()
+    home = os.path.expanduser("~")
+    if system == "Windows":
+        root = os.path.join(os.environ.get(
+            "APPDATA", os.path.join(home, "AppData", "Roaming")),
+            "Mozilla", "Firefox", "Profiles")
+    elif system == "Darwin":
+        root = os.path.join(home, "Library", "Application Support",
+                            "Firefox", "Profiles")
+    else:
+        root = os.path.join(home, ".mozilla", "firefox")
+    out = []
+    try:
+        for entry in os.scandir(root):
+            if entry.is_dir(follow_symlinks=False):
+                out.append(entry.path)
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def find_firefox_targets():
+    """-> [{'path', 'where', 'kind'}] Firefox extension IndexedDB dirs
+    whose payloads mention onefile1 (probe = raw magic scan of every
+    .sqlite under moz-extension+++*/idb)."""
+    found = []
+    seen = set()
+    for profile in firefox_profile_dirs():
+        default = os.path.join(profile, "storage", "default")
+        try:
+            origins = [e.path for e in os.scandir(default)
+                       if e.is_dir(follow_symlinks=False)
+                       and e.name.startswith("moz-extension+++")]
+        except OSError:
+            continue
+        for origin in origins:
+            idb = os.path.join(origin, "idb")
+            if not os.path.isdir(idb) or idb in seen:
+                continue
+            try:
+                names = os.listdir(idb)
+            except OSError:
+                continue
+            hit = False
+            for name in names:
+                if not name.endswith(".sqlite"):
+                    continue
+                try:
+                    with open(os.path.join(idb, name), "rb") as f:
+                        blob = f.read()
+                except OSError:
+                    continue
+                if ONEFILE_MAGIC in blob:
+                    hit = True
+                    break
+            if hit:
+                seen.add(idb)
+                found.append({"path": idb,
+                              "where": "Firefox extension, profile %s"
+                                       % os.path.basename(profile),
+                              "kind": "firefox-idb"})
+    return found
+
+
 def roboform_desktop_roots():
     """Candidate RoboForm desktop data roots on this machine."""
     system = platform.system()
@@ -934,6 +1000,8 @@ def route_scan(target, include_backups=False):
         return scan_raw_file(path, expect=True)
     if kind == "profiles":
         return scan_profiles_root(path, include_backups=include_backups)
+    if kind == "firefox-idb":
+        return scan_generic_dir(path, source_hint="Firefox extension")
     if kind == "idb":
         return scan_indexeddb_dir(path, target.get("blob_dir"),
                                   browser_label_for(path))
@@ -1624,7 +1692,7 @@ def main():
                   file=sys.stderr)
             return 1
     elif args.all:
-        targets = find_stores()
+        targets = find_stores() + find_firefox_targets()
         if not targets:
             print("No RoboForm storage detected on this machine.")
             return 1
@@ -1644,7 +1712,7 @@ def main():
                       file=sys.stderr)
                 return 1
         else:
-            targets = find_stores()
+            targets = find_stores() + find_firefox_targets()
             if not targets:
                 print("No RoboForm storage detected on this machine (no "
                       "desktop profile data, no browser extension data).")
