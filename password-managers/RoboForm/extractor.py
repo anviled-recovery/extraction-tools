@@ -593,36 +593,56 @@ def _is_rfo_name(name):
     return low.endswith("_user-data.rfo")
 
 
-def scan_profiles_root(root):
+def scan_profiles_root(root, include_backups=False):
     """One RoboForm desktop root (…/RoboForm/Profiles or the Siber Systems
-    fallback): every _user-data.rfo (plus backups and _gsdata_ backups)
-    in every profile below it."""
+    fallback): ONE line per profile — the current _user-data.rfo (or the
+    newest backup when no current file exists). Backup copies are skipped
+    by default so one account means one line; --include-backups emits
+    them too (older passwords may differ)."""
     entries = []
     notes = []
     seen_lines = set()
-    hits = []
+    by_profile = {}
     for dirpath, _dirs, files in os.walk(root):
         for name in files:
             if _is_rfo_name(name):
-                hits.append(os.path.join(dirpath, name))
-    if not hits:
+                rel = os.path.relpath(dirpath, root)
+                profile = rel.split(os.sep)[0] if rel != "." else "."
+                by_profile.setdefault(profile, []).append(
+                    os.path.join(dirpath, name))
+    if not by_profile:
         return {"hashes": [],
                 "note": "%s: no _user-data.rfo vault file found" % root}
-    for path in sorted(hits):
-        res = scan_rfo_file(path)
-        if res["note"]:
-            notes.append(res["note"])
-        for e in res["hashes"]:
-            if e["hash"] in seen_lines:
-                continue
-            seen_lines.add(e["hash"])
-            rel = os.path.relpath(path, root)
-            profile = rel.split(os.sep)[0]
-            e = dict(e)
-            e["path"] = path
-            e["where"] = "%s, profile '%s'" % (e["where"], profile)
-            entries.append(e)
+
+    skipped_total = 0
+    for profile in sorted(by_profile):
+        paths = by_profile[profile]
+        current = [p for p in paths
+                   if os.path.basename(p) in ("_user-data.rfo",
+                                              "user-data.rfo")]
+        primary = current[0] if current else max(
+            paths, key=os.path.getmtime)
+        emit_paths = paths if include_backups else [primary]
+        skipped_total += len(paths) - len(emit_paths)
+
+        for path in sorted(emit_paths):
+            res = scan_rfo_file(path)
+            if res["note"]:
+                notes.append(res["note"])
+            for e in res["hashes"]:
+                if e["hash"] in seen_lines:
+                    continue
+                seen_lines.add(e["hash"])
+                e = dict(e)
+                e["path"] = path
+                e["where"] = "%s, profile '%s'" % (e["where"], profile)
+                entries.append(e)
+
     note = None
+    if skipped_total and not include_backups:
+        note = ("%d backup copy(ies) skipped — one line per account. "
+                "If the master password changed since, rerun with "
+                "--include-backups to extract them too." % skipped_total)
     for n in notes[:8]:
         note = _merge_note(note, n)
     return {"hashes": entries, "note": note}
@@ -904,7 +924,7 @@ def targets_from_path(path):
     return None
 
 
-def route_scan(target):
+def route_scan(target, include_backups=False):
     """Dispatch one target to its scanner."""
     kind = target.get("kind")
     path = target["path"]
@@ -913,7 +933,7 @@ def route_scan(target):
     if kind == "raw-file":
         return scan_raw_file(path, expect=True)
     if kind == "profiles":
-        return scan_profiles_root(path)
+        return scan_profiles_root(path, include_backups=include_backups)
     if kind == "idb":
         return scan_indexeddb_dir(path, target.get("blob_dir"),
                                   browser_label_for(path))
@@ -1584,6 +1604,10 @@ def main():
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
+    parser.add_argument("--include-backups", action="store_true",
+                        help="also extract backup copies of the vault "
+                             "(default: one line per account — only the "
+                             "current file)")
     parser.add_argument("--self-test", action="store_true",
                         help="verify the output format and exit")
     args = parser.parse_args()
@@ -1651,7 +1675,7 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = route_scan(t)
+            result = route_scan(t, include_backups=args.include_backups)
         for e in result["hashes"]:
             all_hashes.append((e.get("path", t["path"]), e["where"],
                                e["hash"], e["mode"]))
