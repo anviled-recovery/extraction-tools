@@ -162,7 +162,7 @@ def copy_to_temp(src_dir, dst):
     return failures
 
 
-def scan_dir(db_dir):
+def scan_dir(db_dir, include_older=False):
     """Scan a Uniswap extension LevelDB directory for the mnemonic
     records. The folder is copied to a temporary directory first so a
     running browser's file locks cannot break the read."""
@@ -179,9 +179,35 @@ def scan_dir(db_dir):
             rec = parse_mnemonic_record(value)
             if rec is not None:
                 payloads.append((name, rec))
+    # one line per wallet address: the NEWEST version of each mnemonic
+    # record (leveldb write order — later writes are newer vault states).
+    # Two different addresses are two wallets and each gets its line;
+    # older versions of one address (password-change history) are noted.
+
+    newest = {}
+    order = []
+    for name, rec in payloads:
+        if name not in newest:
+            order.append(name)
+        newest[name] = rec
+
+    skipped = 0 if include_older else len(payloads) - len(order)
+    if include_older:
+        order = [name for name, _rec in payloads]
+        newest = {}
+        for name, rec in payloads:
+            newest.setdefault(name, []).append(rec)
+        order = []
+        for name in newest:
+            order.append((name, newest[name]))
+        order = [(n, r) for n, rs in order for r in rs]
+        order = order
+        payloads2 = order
+    else:
+        payloads2 = [(name, newest[name]) for name in order]
     entries = []
     seen = set()
-    for name, rec in payloads:
+    for name, rec in payloads2:
         h = format_hash(rec["rounds"], rec["salt"], rec["iv"],
                         rec["data"][:32])
         if h in seen:
@@ -190,6 +216,10 @@ def scan_dir(db_dir):
         entries.append({"hash": h, "mode": MODE,
                         "where": name.decode("ascii", "replace")})
     note = None
+    if skipped:
+        note = ("%d older vault version(s) skipped — one line per wallet "
+                "(the newest). If the password changed since, rerun with "
+                "--include-older to extract them too." % skipped)
     if not entries:
         note = ("%s: no Uniswap mnemonic records found (the wallet may be "
                 "empty or never set up)" % db_dir)
@@ -1060,6 +1090,9 @@ def main():
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
+    parser.add_argument("--include-older", action="store_true",
+                        help="also extract older vault versions (default: "
+                             "one line per wallet — the newest record)")
     parser.add_argument("--self-test", action="store_true",
                         help="verify the output format and exit")
     args = parser.parse_args()
@@ -1117,7 +1150,7 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_dir(t["path"])
+            result = scan_dir(t["path"], include_older=args.include_older)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
