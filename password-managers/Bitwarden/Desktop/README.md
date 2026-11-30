@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="bitwarden" src="https://avatars.githubusercontent.com/u/15990069?v=4" /> Bitwarden desktop extractor
+# <img width="28" height="28" alt="bitwarden" src="https://avatars.githubusercontent.com/u/15990069?v=4" /> Bitwarden Desktop extractor
 
 Extracts the master-password verifier from the **Bitwarden desktop app** (`data.json`, Windows/macOS/Linux, incl. Store/App Store/Flatpak/Snap variants): reads the app's account records and emits one hash line per account. Cracked with:
 
