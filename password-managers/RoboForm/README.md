@@ -1,4 +1,4 @@
-# <img width="256" height="256" alt="image" src="https://github.com/user-attachments/assets/f618802c-8ee7-48dc-ba4f-a6d94f5bf28b" /> RoboForm extractor
+# <img width="28" height="28" alt="image" src="https://github.com/user-attachments/assets/f618802c-8ee7-48dc-ba4f-a6d94f5bf28b" /> RoboForm extractor
 
 Extracts the master-password verifier from the **RoboForm local vault** (the "OneFile" storage used by the desktop app and the browser extension). Cracked with our custom hashcat modules:
 
