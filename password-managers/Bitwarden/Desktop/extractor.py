@@ -1,33 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Bitwarden extractor — emits mode-23400 and mode-90065 hash lines.
+"""Bitwarden desktop-app extractor.
 
-Bitwarden derives the vault key with PBKDF2-HMAC-SHA256 (account
-iterations, salt = the account email) and then stretches it once more to
-a 32-byte *master password hash*. Clients up to 2026.8 store that
-verifier locally (field "keyHash" / "masterKeyHash") together with the
-iteration count, so the password can be verified offline (module_23400
-decode contract):
-
-  $bitwarden$2*<iterations>*2*<base64 email>*<base64 32-byte keyHash>
-
-Client 2026.9+ (bitwarden/clients PR #19277, "Remove local masterkey
-hash") no longer writes the master password hash; the persisted verifier
-material is the master-key-wrapped user key
-(user_<id>_masterPasswordUnlock_masterPasswordUnlockKey =
-{salt, kdf, masterKeyWrappedUserKey}), an EncString
-"2.<b64 iv>|<b64 ciphertext>|<b64 mac>" whose HMAC-SHA256 over iv||ct
-under the stretched master key IS the offline-unlock password check
-(cracked with mode 90065):
-
-  $bitwarden2$*<iterations>*<base64 email>*<iv hex>*<mac hex>*<ct hex>
-
-Orphaned masterKeyHash values from pre-2026.9 logins can still be
-present and are harvested (23400) alongside the wrapped key (90065).
-
-Sources: desktop data.json, Chromium "Local Extension Settings" LevelDB,
-Firefox extension IndexedDB (sqlite). Argon2id accounts (kdfType 1) are
-NOT crackable with either mode and are reported, never emitted.
+Reads the Bitwarden desktop app's data.json and emits master-password
+verifier lines: stock mode 23400 (masterKeyHash, clients up to 2026.8)
+and mode 90065 (master-key-wrapped user key, 2026.9+). Offline,
+read-only. For the browser extension use the Extension extractor
+instead.
 """
 
 import argparse
@@ -45,40 +24,14 @@ import threading
 
 MODE_BITWARDEN = 23400
 MODE_BITWARDEN2 = 90065
-OUTPUT_NAME = "bitwarden-hash.txt"
-
-# mode-90065 module contract (module_90065.c): ct 16..192 bytes, whole
-# AES-CBC blocks only
 BW2_CT_MAX = 192
+OUTPUT_NAME = "bitwarden-desktop-hash.txt"
 
-BITWARDEN_EXTENSION_IDS = {
-    "nngceckbapebfimnlniiiahkandclblb": "Chrome/Brave/Vivaldi",
-    "jbkfoedolllekgbhcbcoahefnbanhhlh": "Microsoft Edge",
-    "ccnckbpmaceehanjmeomladnmlffdjgn": "Opera",
-}
-LES_NAME = "Local Extension Settings"
-MAX_DEPTH = 6
 SKIP_DIRS = {
     "cache", "caches", "cache2", "cachestorage", "code cache", "gpucache",
     "shadercache", "dawngraphitecache", "dawnwebglcache", "service worker",
     "temp", "tmp", "crashpad",
 }
-
-BROWSER_LABELS = {
-    "chrome sxs": "Chrome Canary",
-    "chrome": "Google Chrome",
-    "microsoft edge": "Microsoft Edge",
-    "edge": "Microsoft Edge",
-    "brave-browser": "Brave",
-    "vivaldi": "Vivaldi",
-    "opera stable": "Opera",
-    "opera": "Opera",
-    "com.operasoftware.opera": "Opera",
-    "yandexbrowser": "Yandex Browser",
-    "whale": "Naver Whale",
-    "chromium": "Chromium",
-}
-
 
 # ------------------------------------------------------------------ hashing
 
@@ -436,8 +389,24 @@ def _scan_records(records, where):
         note = "%s; %s" % (note, n2) if note else n2
     return {"hashes": found, "note": note}
 
+def copy_to_temp(src_dir, dst):
+    """Copy a (possibly locked) LevelDB folder; returns the list of file
+    paths that could not be copied. The originals are only read."""
+    failures = []
+    for root, _dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        target = os.path.join(dst, rel)
+        os.makedirs(target, exist_ok=True)
+        for name in files:
+            if name == "LOCK":  # the lock file itself is never needed
+                continue
+            s = os.path.join(root, name)
+            try:
+                shutil.copy2(s, os.path.join(target, name))
+            except OSError:
+                failures.append(os.path.join(rel, name))
+    return failures
 
-# ---------------------------------------------------------------- data.json
 
 def desktop_data_paths():
     """Known Bitwarden desktop data.json locations for this platform."""
@@ -493,50 +462,6 @@ def scan_data_json(path):
     return _scan_records(data, "desktop app")
 
 
-def copy_to_temp(src_dir, dst):
-    """Copy a (possibly locked) LevelDB folder; returns the list of file
-    paths that could not be copied. The originals are only read."""
-    failures = []
-    for root, _dirs, files in os.walk(src_dir):
-        rel = os.path.relpath(root, src_dir)
-        target = os.path.join(dst, rel)
-        os.makedirs(target, exist_ok=True)
-        for name in files:
-            if name == "LOCK":  # the lock file itself is never needed
-                continue
-            s = os.path.join(root, name)
-            try:
-                shutil.copy2(s, os.path.join(target, name))
-            except OSError:
-                failures.append(os.path.join(rel, name))
-    return failures
-
-
-def scan_leveldb(db_dir):
-    """Scan a Bitwarden extension LevelDB directory. The folder is copied
-    to a temporary directory first so a running browser's locks cannot
-    break the read."""
-    records = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        failures = copy_to_temp(db_dir, tmp)
-        for key, value in leveldb_payloads(tmp):
-            if not isinstance(key, bytes):
-                continue
-            bare = key.rstrip(b"\x00").decode("utf-8", "replace")
-            obj = _json_layers(value)
-            if obj is not None:
-                records[bare] = obj
-    result = _scan_records(records, "browser extension")
-    if failures:
-        warn = ("%s: could not copy %s — close the browser and run again"
-                % (db_dir, ", ".join(failures)))
-        result["note"] = ("%s; %s" % (result["note"], warn)
-                          if result["note"] else warn)
-    return result
-
-
-# ---------------------------------------------------------------- discovery
-
 def path_parts(path):
     return [p for p in re.split(r"[\\/]+", path) if p]
 
@@ -568,10 +493,10 @@ def browser_label_for(les_path):
             return parts[i - 1]
     return parts[-2] if len(parts) >= 2 else les_path
 
+# ---------------------------------------------------------------- discovery
 
 def find_stores():
-    """-> [{'kind', 'path', 'where'}] Bitwarden storage on this machine:
-    desktop data.json files and browser-extension LevelDB dirs."""
+    """-> [{'kind', 'path', 'where'}] Bitwarden desktop data.json files."""
     found = []
     seen = set()
     for path in desktop_data_paths():
@@ -579,544 +504,26 @@ def find_stores():
             seen.add(path)
             found.append({"kind": "json", "path": path,
                           "where": "Bitwarden desktop app"})
-    for root in scan_roots():
-        stack = [(root, 0)]
-        while stack:
-            path, depth = stack.pop()
-            if depth >= MAX_DEPTH:
-                continue
-            try:
-                with os.scandir(path) as it:
-                    for entry in it:
-                        if entry.name in BITWARDEN_EXTENSION_IDS \
-                                and os.path.basename(path) == LES_NAME:
-                            if entry.path not in seen:
-                                seen.add(entry.path)
-                                profile = os.path.basename(
-                                    os.path.dirname(path))
-                                found.append({
-                                    "kind": "leveldb", "path": entry.path,
-                                    "where": "%s extension, profile %s" % (
-                                        browser_label_for(entry.path),
-                                        profile)})
-                            continue
-                        try:
-                            if not entry.is_dir(follow_symlinks=False):
-                                continue
-                        except OSError:
-                            continue
-                        if entry.name.lower() not in SKIP_DIRS:
-                            stack.append((entry.path, depth + 1))
-            except OSError:
-                continue
     return sorted(found, key=lambda s: s["path"])
 
 
-# ------------------------------------------------------------------ leveldb
-
-LOG_BLOCK_SIZE = 32768
-SSTABLE_MAGIC = 0xDB4775248B80FB57
-
-
-def _varint(data, pos):
-    result = 0
-    shift = 0
-    while pos < len(data):
-        b = data[pos]
-        pos += 1
-        result |= (b & 0x7F) << shift
-        if not b & 0x80:
-            return result, pos
-        shift += 7
-    raise ValueError("truncated varint")
-
-
-def snappy_decompress(data):
-    """Decompress a raw (unframed) Snappy stream."""
-    _, pos = _varint(data, 0)
-    out = bytearray()
-    while pos < len(data):
-        tag = data[pos]
-        pos += 1
-        kind = tag & 0x03
-        if kind == 0:  # literal
-            n = tag >> 2
-            if n < 60:
-                length = n + 1
-            else:
-                nbytes = n - 59
-                length = int.from_bytes(data[pos:pos + nbytes], "little") + 1
-                pos += nbytes
-            out += data[pos:pos + length]
-            pos += length
-        else:
-            if kind == 1:      # copy, 1-byte offset
-                length = ((tag >> 2) & 0x07) + 4
-                offset = ((tag & 0xE0) << 3) | data[pos]
-                pos += 1
-            elif kind == 2:    # copy, 2-byte offset
-                length = (tag >> 2) + 1
-                offset = int.from_bytes(data[pos:pos + 2], "little")
-                pos += 2
-            else:              # copy, 4-byte offset
-                length = (tag >> 2) + 1
-                offset = int.from_bytes(data[pos:pos + 4], "little")
-                pos += 4
-            if offset < 1 or offset > len(out):
-                raise ValueError("snappy: invalid copy offset")
-            for _ in range(length):
-                out.append(out[-offset])
-    return bytes(out)
-
-
-def _read_block(data, offset, size):
-    block = data[offset:offset + size]
-    trailer = data[offset + size:offset + size + 5]
-    if len(block) < size or len(trailer) < 5:
-        raise ValueError("truncated block")
-    ctype = trailer[0]
-    if ctype == 0:
-        return block
-    if ctype == 1:
-        return snappy_decompress(block)
-    raise ValueError("unknown block compression type %d" % ctype)
-
-
-def _entry_items(block):
-    """(internal_key, value) of all entries in an uncompressed block
-    (restart-point format with prefix-shared keys)."""
-    if len(block) < 4:
-        return
-    try:
-        num_restarts = int.from_bytes(block[-4:], "little")
-        limit = len(block) - 4 - 4 * num_restarts
-        pos = 0
-        key = b""
-        while pos < limit:
-            shared, pos = _varint(block, pos)
-            non_shared, pos = _varint(block, pos)
-            vlen, pos = _varint(block, pos)
-            key = key[:shared] + bytes(block[pos:pos + non_shared])
-            pos += non_shared
-            yield key, bytes(block[pos:pos + vlen])
-            pos += vlen
-    except (ValueError, IndexError):
-        return
-
-
-def sstable_payloads(path):
-    """Decompressed contents of every data block in a .ldb/.sst file."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError:
-        return
-    if len(data) < 48 or int.from_bytes(data[-8:], "little") != SSTABLE_MAGIC:
-        return
-    try:
-        footer = data[-48:-8]
-        _, p = _varint(footer, 0)
-        _, p = _varint(footer, p)
-        idx_off, p = _varint(footer, p)
-        idx_size, p = _varint(footer, p)
-        index_block = _read_block(data, idx_off, idx_size)
-    except (ValueError, IndexError):
-        return
-    for handle in _entry_values(index_block):
-        try:
-            off, q = _varint(handle, 0)
-            size, q = _varint(handle, q)
-            yield _read_block(data, off, size)
-        except (ValueError, IndexError):
-            continue
-
-
-def _entry_values(block):
-    """Values of all entries in an uncompressed block (restart-point format)."""
-    if len(block) < 4:
-        return
-    try:
-        num_restarts = int.from_bytes(block[-4:], "little")
-        limit = len(block) - 4 - 4 * num_restarts
-        pos = 0
-        while pos < limit:
-            _, pos = _varint(block, pos)
-            non_shared, pos = _varint(block, pos)
-            vlen, pos = _varint(block, pos)
-            pos += non_shared
-            yield bytes(block[pos:pos + vlen])
-            pos += vlen
-    except (ValueError, IndexError):
-        return
-
-
-def log_record_payloads(path):
-    """Logical record payloads (WriteBatches) from a .log file, reassembled
-    across 32 KiB block fragments."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError:
-        return
-    fragments = []
-    for block_start in range(0, len(data), LOG_BLOCK_SIZE):
-        block = data[block_start:block_start + LOG_BLOCK_SIZE]
-        pos = 0
-        while pos + 7 <= len(block):
-            length = int.from_bytes(block[pos + 4:pos + 6], "little")
-            rtype = block[pos + 6]
-            pos += 7
-            if rtype == 0 and length == 0:
-                break
-            if pos + length > len(block):
-                break
-            payload = block[pos:pos + length]
-            pos += length
-            if rtype == 1:
-                yield bytes(payload)
-                fragments = []
-            elif rtype == 2:
-                fragments = [payload]
-            elif rtype == 3:
-                if fragments:
-                    fragments.append(payload)
-            elif rtype == 4:
-                if fragments:
-                    fragments.append(payload)
-                    yield b"".join(fragments)
-                    fragments = []
-
-
-def writebatch_items(record):
-    """All (key, value) pairs stored by a WriteBatch log record."""
-    if len(record) < 12:
-        return
-    pos = 12
-    try:
-        while pos < len(record):
-            rtype = record[pos]
-            pos += 1
-            klen, pos = _varint(record, pos)
-            key = bytes(record[pos:pos + klen])
-            pos += klen
-            if rtype == 1:
-                vlen, pos = _varint(record, pos)
-                yield key, bytes(record[pos:pos + vlen])
-                pos += vlen
-            elif rtype == 0:
-                continue
-            else:
-                break
-    except (ValueError, IndexError):
-        return
-
-
-def leveldb_payloads(db_dir):
-    """Every (user_key, value) pair we can read from a LevelDB directory.
-    user_key is None when it cannot be determined."""
-    try:
-        names = os.listdir(db_dir)
-    except OSError:
-        return
-    for name in sorted(names):
-        low = name.lower()
-        if low.endswith((".ldb", ".sst")):
-            for block in sstable_payloads(os.path.join(db_dir, name)):
-                for ikey, value in _entry_items(block):
-                    # internal key = user key + 8-byte (sequence<<8 | type)
-                    user_key = ikey[:-8] if len(ikey) >= 8 else None
-                    yield user_key, value
-    for name in sorted(names):
-        if name.lower().endswith(".log"):
-            for record in log_record_payloads(os.path.join(db_dir, name)):
-                for key, value in writebatch_items(record):
-                    yield key, value
-
-
-# ------------------------------------------------------ firefox indexeddb
-# Canonical Firefox chrome.storage.local reader (validated 2026-11-25
-# against a live Firefox 145 profile; keys and JSON values recovered
-# byte-exact). Firefox stores chrome.storage.local as an IndexedDB
-# database (SQLite) per extension:
-#   <profile>/storage/default/moz-extension+++<internal-uuid>/idb/<db>.sqlite
-# object_data rows: key = 0x30 marker + (each byte of the key name +1),
-# data = structured-clone blob with the value (JSON) in plaintext after a
-# ~30-byte header — larger Bitwarden records are additionally
-# snappy-compressed, so both raw and decompressed parses are tried.
-
-
-def _decode_idb_key(raw):
-    """Firefox IDB string-key encoding: 0x30 marker, then each key byte +1."""
-    if isinstance(raw, str):
-        return raw
-    raw = bytes(raw)
-    if raw[:1] == b"0":
-        try:
-            return bytes((b - 1) & 0xff for b in raw[1:]).decode("utf-8")
-        except (UnicodeDecodeError, ValueError):
-            return None
-    return None
-
-
-_SC_STR_RUN = re.compile(rb"[A-Za-z0-9+/][ -~]{3,}")
-_SC_NAME_RUN = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,39}")
-
-
-def _sc_value_at(blob, j):
-    """Value following a field name in a Firefox structured-clone blob:
-    string (printable run, must start with a base64-ish char), or bool,
-    or a uint32 number (after zero padding)."""
-    for s in range(j, min(j + 12, len(blob))):
-        if blob[s] in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/":
-            m = _SC_STR_RUN.match(blob[s:])
-            if m:
-                return m.group(0).decode("ascii", "replace")
-    for s in range(j, min(j + 12, len(blob) - 3)):
-        if blob[s] == 0:
-            continue
-        v = int.from_bytes(blob[s:s + 4], "little")
-        if v == 1:
-            return True
-        if 2 <= v <= 10 ** 9:
-            return v
-        break
-    return None
-
-
-def sc_fields(blob):
-    """Tolerant field map of a Firefox structured-clone blob (extension
-    storage stores OBJECT values this way: field names as tagged ASCII,
-    values as tagged strings/numbers). Returns every (name -> value)
-    pair that parses; callers pick the names they know."""
-    blob = bytes(blob)
-    out = {}
-    for m in _SC_NAME_RUN.finditer(blob):
-        name = m.group(0).decode()
-        if name in out:
-            continue
-        v = _sc_value_at(blob, m.end())
-        if v is not None:
-            out[name] = v
-    return out
-
-
-def extract_json_value(blob):
-    """structured-clone blob -> the embedded value. Shapes: a JSON text
-    stored as a string (scan + raw_decode), a structured-clone OBJECT
-    (field map via sc_fields), or a snappy-compressed variant of either
-    (Firefox compresses larger records)."""
-    blob = bytes(blob)
-    for candidate in _blob_variants(blob):
-        obj = _extract_json_uncompressed(candidate)
-        if obj is not None:
-            return obj
-    return None
-
-
-def _blob_variants(blob):
-    yield blob
-    try:
-        yield snappy_decompress(blob)
-    except (ValueError, IndexError):
-        return
-
-
-def _extract_json_uncompressed(blob):
-    for i in range(len(blob)):
-        c = blob[i]
-        if c not in (0x7b, 0x5b, 0x22):  # { [ "
-            continue
-        try:
-            obj, _end = json.JSONDecoder().raw_decode(
-                blob[i:].decode("utf-8", "replace"))
-        except ValueError:
-            continue
-        return obj
-    fields = sc_fields(blob)
-    return fields if fields else None
-
-
-def _read_idb_dir(db_dir):
-    """(key, data_blob) pairs from one idb directory holding
-    <name>.sqlite[/-shm/-wal]."""
-    try:
-        names = os.listdir(db_dir)
-    except OSError:
-        return
-    main = None
-    for n in names:
-        if n.endswith(".sqlite"):
-            main = n
-            break
-    if main is None:
-        return
-    src = os.path.join(db_dir, main)
-    with tempfile.TemporaryDirectory() as tmp:
-        # copy sqlite + wal + shm so a running browser's lock/WAL is no issue
-        for suffix in ("", "-wal", "-shm"):
-            try:
-                shutil.copy2(src + suffix, os.path.join(tmp, main + suffix))
-            except OSError:
-                pass
-        path = os.path.join(tmp, main)
-        try:
-            con = sqlite3.connect("file:%s?mode=ro" % path.replace("\\", "/"),
-                                  uri=True)
-        except sqlite3.Error:
-            return
-        try:
-            cur = con.cursor()
-            stores = [r[0] for r in cur.execute(
-                "SELECT name FROM object_store")]
-            if not any(s in ("store", "storage-local-data", "keyval")
-                       for s in stores):
-                return
-            for raw_key, data in cur.execute("SELECT key, data FROM object_data"):
-                key = _decode_idb_key(raw_key)
-                if key is None:
-                    continue
-                yield key, data
-        except sqlite3.Error:
-            return
-        finally:
-            con.close()
-
-
-def firefox_profile_dirs():
-    """Existing Firefox profile directories on this machine."""
-    system = platform.system()
-    home = os.path.expanduser("~")
-    if system == "Windows":
-        root = os.path.join(os.environ.get(
-            "APPDATA", os.path.join(home, "AppData", "Roaming")),
-            "Mozilla", "Firefox", "Profiles")
-    elif system == "Darwin":
-        root = os.path.join(home, "Library", "Application Support",
-                            "Firefox", "Profiles")
-    else:
-        root = os.path.join(home, ".mozilla", "firefox")
-    out = []
-    try:
-        for entry in os.scandir(root):
-            if entry.is_dir(follow_symlinks=False):
-                out.append(entry.path)
-    except OSError:
-        pass
-    return sorted(out)
-
-
-_BITWARDEN_KEYS = {
-    "authenticatedAccounts", "rememberedEmail", "userEmail", "keyHash",
-    "kdfIterations", "global_account_activeAccountId",
-    "global_account_accounts",
-}
-
-
-def _is_bitwarden_key(key):
-    if key in _BITWARDEN_KEYS:
-        return True
-    return key.startswith("user_") and any(
-        key.endswith(suffix) for suffix in _USER_STATE_SUFFIXES)
-
-
-def _referenced_account_ids(records):
-    """User ids named by account-list records: their own storage keys are
-    the bare id, which cannot be pre-filtered by name."""
-    ids = set()
-    acc_ids = records.get("authenticatedAccounts")
-    if isinstance(acc_ids, list):
-        for raw in acc_ids:
-            if isinstance(raw, str):
-                ids.add(raw.strip('"'))
-    active = records.get("global_account_activeAccountId")
-    if isinstance(active, str) and active:
-        ids.add(active)
-    return ids
-
-
-def _scan_idb_dir(idb_dir, where):
-    """Scan one extension IndexedDB directory for Bitwarden records
-    (two passes: named keys, then the bare account-id keys those name)."""
-    raw_records = list(_read_idb_dir(idb_dir))
-    records = {}
-    for key, data in raw_records:
-        if _is_bitwarden_key(key):
-            obj = extract_json_value(data)
-            if obj is not None:
-                records[key] = obj
-    if not records:
-        return {"hashes": [], "note": None}
-    for key, data in raw_records:
-        if key in _referenced_account_ids(records) and key not in records:
-            obj = extract_json_value(data)
-            if obj is not None:
-                records[key] = obj
-    return _scan_records(records, where)
-
-
-def scan_firefox_profile(profile):
-    """Scan one Firefox profile for Bitwarden extension records across all
-    moz-extension+++ origins."""
-    default = os.path.join(profile, "storage", "default")
-    try:
-        origins = [e.path for e in os.scandir(default)
-                   if e.is_dir(follow_symlinks=False)
-                   and e.name.startswith("moz-extension+++")]
-    except OSError:
-        return {"hashes": [], "note": None}
-    for origin in origins:
-        result = _scan_idb_dir(os.path.join(origin, "idb"),
-                               "Firefox extension (%s)"
-                               % os.path.basename(profile))
-        if result["hashes"] or result["note"]:
-            return result
-    return {"hashes": [], "note": None}
-
-
-def find_firefox_targets():
-    """-> [{'kind': 'firefox', 'path', 'where'}] Firefox profiles that
-    hold Bitwarden extension records."""
-    out = []
-    for profile in firefox_profile_dirs():
-        res = scan_firefox_profile(profile)
-        if res["hashes"]:
-            out.append({"kind": "firefox", "path": profile,
-                        "where": "Firefox extension, profile %s"
-                                 % os.path.basename(profile)})
-    return out
-
-
 def find_all_targets():
-    """Desktop + Chromium + Firefox storage present on this machine."""
-    return find_stores() + find_firefox_targets()
+    """Desktop storage present on this machine."""
+    return find_stores()
 
 
 def scan_target(target):
-    kind = target["kind"]
-    if kind == "json":
-        return scan_data_json(target["path"])
-    if kind == "leveldb":
-        return scan_leveldb(target["path"])
-    if kind == "firefox-idb":
-        return _scan_idb_dir(target["path"], "Firefox extension")
-    return scan_firefox_profile(target["path"])
+    return scan_data_json(target["path"])
 
 
 def targets_from_path(path):
-    """--dir / Manual: accept a data.json file, a LevelDB folder, an idb
-    folder or .sqlite file, a Firefox profile, or a folder containing any
-    of those."""
+    """--dir / Manual: a data.json file, or a folder containing one."""
     if os.path.isfile(path):
-        low = path.lower()
-        if low.endswith(".json"):
+        if path.lower().endswith(".json"):
             return [{"kind": "json", "path": path, "where": "data.json"}]
-        if low.endswith(".sqlite"):
-            return [{"kind": "firefox-idb", "path": os.path.dirname(path),
-                     "where": "Firefox extension"}]
         return None
     if not os.path.isdir(path):
         return None
-    names = set()
     try:
         names = {e.name for e in os.scandir(path)}
     except OSError:
@@ -1124,17 +531,7 @@ def targets_from_path(path):
     if "data.json" in names:
         return [{"kind": "json", "path": os.path.join(path, "data.json"),
                  "where": "desktop app"}]
-    if any(n.lower().endswith((".log", ".ldb", ".sst")) for n in names):
-        return [{"kind": "leveldb", "path": path,
-                 "where": "browser extension"}]
-    if any(n.endswith(".sqlite") for n in names):  # an idb directory
-        return [{"kind": "firefox-idb", "path": path,
-                 "where": "Firefox extension"}]
-    if os.path.isdir(os.path.join(path, "storage", "default")):
-        return [{"kind": "firefox", "path": path,
-                 "where": "Firefox extension"}]
     return None
-
 
 # ---------------------------------------------------------------- interaction
 
@@ -1377,10 +774,6 @@ def manual_pick_path():
     return path
 
 
-# ---------------------------------------------------------------- self-test
-
-# Hand-computed against the module_23400 decode contract
-# ($bitwarden$2*<iter1>*<iter2>*<b64 email>*<b64 32-byte hash>):
 ST_EMAIL = "tester@example.com"
 ST_EMAIL_B64 = "dGVzdGVyQGV4YW1wbGUuY29t"
 ST_KEYHASH = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # bytes 0..31
@@ -1712,43 +1105,6 @@ def self_test():
     assert [h["hash"] for h in res["hashes"]] == [ST_LINE], res
     assert res["hashes"][0]["mode"] == MODE_BITWARDEN
 
-    # --- end-to-end: synthetic Chromium LevelDB (.log), old-era keys
-    with tempfile.TemporaryDirectory() as td:
-        db = os.path.join(td, "db")
-        os.mkdir(db)
-        _write_log(os.path.join(db, "000003.log"), [
-            (b"userEmail", b"\x01" + json.dumps(ST_EMAIL).encode()),
-            (b"keyHash", b"\x01" + json.dumps(ST_KEYHASH).encode()),
-            (b"kdfIterations", b"\x01" + json.dumps(ST_ITER).encode()),
-            (b"settings", b"\x01" + json.dumps({"a": 1}).encode()),
-        ])
-        res = scan_leveldb(db)
-    assert [h["hash"] for h in res["hashes"]] == [ST_LINE], res
-
-    # --- end-to-end: synthetic Chromium LevelDB, new-era keys
-    new_era = _fixture_new()
-    with tempfile.TemporaryDirectory() as td:
-        db = os.path.join(td, "db")
-        os.mkdir(db)
-        _write_log(os.path.join(db, "000003.log"), [
-            (k.encode(), b"\x01" + json.dumps(v).encode())
-            for k, v in new_era.items()])
-        res = scan_leveldb(db)
-    assert [h["hash"] for h in res["hashes"]] == [ST_LINE], res
-
-    # --- end-to-end: synthetic Chromium LevelDB, 2026.9+ unlock record
-    # -> byte-exact mode-90065 line
-    current_era = _fixture_current()
-    with tempfile.TemporaryDirectory() as td:
-        db = os.path.join(td, "db")
-        os.mkdir(db)
-        _write_log(os.path.join(db, "000003.log"), [
-            (k.encode(), b"\x01" + json.dumps(v).encode())
-            for k, v in current_era.items()])
-        res = scan_leveldb(db)
-    assert [(h["hash"], h["mode"]) for h in res["hashes"]] \
-        == [(BW2_ST_LINE, MODE_BITWARDEN2)], res
-
     # --- end-to-end: synthetic desktop data.json, 2026.9+ unlock record
     with tempfile.TemporaryDirectory() as td:
         p = os.path.join(td, "data.json")
@@ -1758,81 +1114,7 @@ def self_test():
     assert [(h["hash"], h["mode"]) for h in res["hashes"]] \
         == [(BW2_ST_LINE, MODE_BITWARDEN2)], res
 
-    # --- end-to-end: synthetic Firefox IndexedDB, 2026.9+ unlock record
-    with tempfile.TemporaryDirectory() as td:
-        profile = os.path.join(td, "profile.default")
-        idb = os.path.join(profile, "storage", "default",
-                           "moz-extension+++fake-uuid^userContextId=1",
-                           "idb")
-        os.makedirs(idb)
-        _write_idb_db(os.path.join(idb, "store.sqlite"),
-                      _fixture_current())
-        res = scan_firefox_profile(profile)
-    assert [(h["hash"], h["mode"]) for h in res["hashes"]] \
-        == [(BW2_ST_LINE, MODE_BITWARDEN2)], res
-
-    # --- end-to-end: synthetic Chromium LevelDB, neither hash nor
-    # unlock key -> explicit note
-    with tempfile.TemporaryDirectory() as td:
-        db = os.path.join(td, "db")
-        os.mkdir(db)
-        _write_log(os.path.join(db, "000003.log"), [
-            (k.encode(), b"\x01" + json.dumps(v).encode())
-            for k, v in _fixture_current_variant(drop_unlock=True).items()])
-        res = scan_leveldb(db)
-    assert res["hashes"] == [], res
-    assert res["note"] and "no longer stores the master password hash" \
-        in res["note"], res
-
-    # --- end-to-end: synthetic Firefox IndexedDB sqlite
-    with tempfile.TemporaryDirectory() as td:
-        profile = os.path.join(td, "profile.default")
-        idb = os.path.join(profile, "storage", "default",
-                           "moz-extension+++fake-uuid^userContextId=1",
-                           "idb")
-        os.makedirs(idb)
-        _write_idb_db(os.path.join(idb, "store.sqlite"), _fixture_mid())
-        res = scan_firefox_profile(profile)
-    assert [h["hash"] for h in res["hashes"]] == [ST_LINE], res
-
-    # --- snappy-compressed Firefox record values are decompressed
-    plain = FF_IDB_HEADER + json.dumps(ST_KEYHASH).encode() + b"\x00" * 4
-    assert extract_json_value(plain) == ST_KEYHASH
-    assert extract_json_value(_snappy_compress_literal(plain)) == ST_KEYHASH
-
-    # --- empty LevelDB directory -> note, no crash
-    with tempfile.TemporaryDirectory() as td:
-        res = scan_leveldb(td)
-    assert res["hashes"] == [] and res["note"]
-
-    # --- modern Chrome envelope form {"__json__":true,"value":"<json>"}
-    # (bitwarden's serializationIndicator, live-profile shape 2026-11)
-    def _env(obj):
-        return json.dumps({"__json__": True,
-                           "value": json.dumps(obj)}).encode()
-
-    uid = "6aa257d2-f870-4e71-8f2c-acc8016017ce"
-    enc = ST_BW2_ENCSTRING
-    unlock = {"salt": "brijesh@brijesh.co",
-              "kdf": {"iterations": 600000, "kdfType": 0},
-              "masterKeyWrappedUserKey": enc}
-    env_records = {
-        "global_account_accounts": _env({uid: {"email": "brijesh@brijesh.co"}}),
-        "global_account_activeAccountId": _env(uid),
-        "user_%s_kdfConfig_kdfConfig" % uid: _env(
-            {"iterations": 600000, "kdfType": 0}),
-        "user_%s_masterPasswordUnlock_masterPasswordUnlockKey" % uid: _env(unlock),
-    }
-    decoded = {k: _json_layers(v) for k, v in env_records.items()}
-    res = _scan_records(decoded, "test")
-    assert len(res["hashes"]) == 1, res
-    assert res["hashes"][0]["mode"] == MODE_BITWARDEN2, res["hashes"]
-    assert res["hashes"][0]["hash"] == ST_BW2_LINE, res["hashes"][0]
-
     print("self-test OK")
-
-
-# ---------------------------------------------------------------- main
 
 def main():
     try:
