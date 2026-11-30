@@ -798,49 +798,75 @@ def find_stores(roots=None):
         if root not in seen:
             seen.add(root)
             found.append({"path": root, "where": label, "kind": "profiles"})
+    # fast path: build the IndexedDB candidates directly instead of a
+    # depth-8 full-tree walk — browser profile dirs are few and the two
+    # RoboForm extension ids are known (glob-first, shallow fallback walk
+    # only when the glob finds nothing)
+
+    import glob as _glob
+
+    candidates = []
     for root in roots or scan_roots():
-        stack = [(root, 0)]
-        while stack:
-            path, depth = stack.pop()
-            if depth >= MAX_DEPTH:
-                continue
-            try:
-                with os.scandir(path) as it:
-                    for entry in it:
-                        try:
-                            is_dir = entry.is_dir(follow_symlinks=False)
-                        except OSError:
-                            continue
-                        if not is_dir:
-                            continue
-                        name = entry.name
-                        if name.endswith(".indexeddb.leveldb"):
-                            for ext_id in ROBOFORM_EXTENSION_IDS:
-                                if name.startswith("chrome-extension_%s_0"
-                                                   % ext_id):
-                                    if entry.path in seen:
-                                        continue
-                                    if _probe_indexeddb(entry.path):
-                                        seen.add(entry.path)
-                                        blob_dir = entry.path[
-                                            :-len(".leveldb")] + ".blob"
-                                        found.append({
-                                            "path": entry.path,
-                                            "where": "RoboForm extension "
-                                                     "(%s, %s)" % (
-                                                         browser_label_for(
-                                                             entry.path),
-                                                         os.path.basename(
-                                                             os.path.dirname(
-                                                                 path))),
-                                            "kind": "idb",
-                                            "blob_dir": blob_dir})
-                                    break
-                            continue
-                        if name.lower() not in SKIP_DIRS_BROWSER:
-                            stack.append((entry.path, depth + 1))
-            except OSError:
-                continue
+        for ext_id in ROBOFORM_EXTENSION_IDS:
+            patterns = (
+                os.path.join(root, "*", "User Data", "*", "IndexedDB",
+                             "chrome-extension_%s_0.indexeddb.leveldb"
+                             % ext_id),
+                os.path.join(root, "*", "*", "IndexedDB",
+                             "chrome-extension_%s_0.indexeddb.leveldb"
+                             % ext_id),
+            )
+            for pat in patterns:
+                for cand in _glob.glob(pat):
+                    if os.path.isdir(cand):
+                        candidates.append(cand)
+
+    if not candidates:
+        # fallback: shallow walk for non-standard layouts (portable
+        # browsers, app-sandboxed profiles)
+        for root in roots or scan_roots():
+            stack = [(root, 0)]
+            while stack:
+                path, depth = stack.pop()
+                if depth >= 5:
+                    continue
+                try:
+                    with os.scandir(path) as it:
+                        for entry in it:
+                            try:
+                                is_dir = entry.is_dir(follow_symlinks=False)
+                            except OSError:
+                                continue
+                            if not is_dir:
+                                continue
+                            name = entry.name
+                            if name.endswith(".indexeddb.leveldb"):
+                                for ext_id in ROBOFORM_EXTENSION_IDS:
+                                    if name.startswith(
+                                            "chrome-extension_%s_0" % ext_id):
+                                        candidates.append(entry.path)
+                                        break
+                                continue
+                            if name.lower() not in SKIP_DIRS_BROWSER:
+                                stack.append((entry.path, depth + 1))
+                except OSError:
+                    continue
+
+    for cand in sorted(set(candidates)):
+        if cand in seen:
+            continue
+        if _probe_indexeddb(cand):
+            seen.add(cand)
+            blob_dir = cand[:-len(".leveldb")] + ".blob"
+            parent = os.path.basename(os.path.dirname(
+                os.path.dirname(cand)))
+            found.append({
+                "path": cand,
+                "where": "RoboForm extension (%s, %s)" % (
+                    browser_label_for(cand), parent),
+                "kind": "idb",
+                "blob_dir": blob_dir})
+
     return sorted(found, key=lambda s: s["path"])
 
 
