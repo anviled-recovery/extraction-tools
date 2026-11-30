@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="bitwarden" src="https://avatars.githubusercontent.com/u/15990069?v=4" /> Bitwarden extension extractor
+# <img width="28" height="28" alt="bitwarden" src="https://avatars.githubusercontent.com/u/15990069?v=4" /> Bitwarden Extension extractor
 
 Extracts the master-password verifier from the **Bitwarden browser extension** (Chrome, Edge, Brave, Opera, Vivaldi and Firefox): reads the extension's `chrome.storage.local` and emits one hash line per account. Cracked with:
 
