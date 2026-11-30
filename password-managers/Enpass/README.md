@@ -1,4 +1,4 @@
-# <img width="28" height="28" alt="Enpass logo" src="https://avatars.githubusercontent.com/u/38461001?v=4" /> Enpass extractor
+# <img width="28" height="28" alt="image" src="https://github.com/user-attachments/assets/21d48bb3-23bb-40e6-9e76-97c85cc8d795" /> Enpass extractor
 
 Extracts a hash from the Enpass 6 vault (`vault.enpassdb` — a SQLCipher-encrypted SQLite database, fully offline). Cracked with a stock hashcat module (no custom module needed):
 
