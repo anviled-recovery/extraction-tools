@@ -593,6 +593,29 @@ def _is_rfo_name(name):
     return low.endswith("_user-data.rfo")
 
 
+_EMAIL_RE = None
+
+
+def _profile_email(profile_dir):
+    """The account email from the profile's _settings.rfo (plaintext),
+    else None. Used only for labels — never for cracking."""
+    global _EMAIL_RE
+    if _EMAIL_RE is None:
+        import re as _re
+        _EMAIL_RE = _re.compile(
+            rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+    for name in ("_settings.rfo", "settings.rfo"):
+        path = os.path.join(profile_dir, name)
+        try:
+            blob = open(path, "rb").read(300000)
+        except OSError:
+            continue
+        m = _EMAIL_RE.search(blob)
+        if m:
+            return m.group(0).decode("ascii", "replace")
+    return None
+
+
 def scan_profiles_root(root, include_backups=False):
     """One RoboForm desktop root (…/RoboForm/Profiles or the Siber Systems
     fallback): ONE line per profile — the current _user-data.rfo (or the
@@ -635,7 +658,10 @@ def scan_profiles_root(root, include_backups=False):
                 seen_lines.add(e["hash"])
                 e = dict(e)
                 e["path"] = path
-                e["where"] = "%s, profile '%s'" % (e["where"], profile)
+                email = _profile_email(os.path.join(root, profile))                     if profile != "." else None
+                e["where"] = "%s, profile '%s'%s" % (
+                    e["where"], profile,
+                    " (%s)" % email if email else "")
                 entries.append(e)
 
     note = None
