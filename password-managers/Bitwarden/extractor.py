@@ -406,7 +406,12 @@ def _json_layers(value):
     else:
         text = value
     obj = text
-    for _ in range(3):  # unwrap JSON-encoded JSON strings
+    for _ in range(4):  # unwrap JSON-encoded JSON strings
+        # modern Chrome serializes primitives type-tagged:
+        # {"__json__": true, "value": <primitive>} — unwrap the envelope
+        if isinstance(obj, dict) and obj.get("__json__") is True                 and set(obj.keys()) <= {"__json__", "value"}:
+            obj = obj.get("value")
+            continue
         if not isinstance(obj, str):
             break
         try:
@@ -1576,6 +1581,19 @@ def _snappy_compress_literal(data):
     return bytes(out)
 
 
+ST_BW2_IV = bytes(range(16))
+ST_BW2_CT = bytes(range(16, 48))
+ST_BW2_MAC = bytes(range(48, 80))
+import base64 as _b64mod
+ST_BW2_ENCSTRING = "2.%s|%s|%s" % (
+    _b64mod.b64encode(ST_BW2_IV).decode(),
+    _b64mod.b64encode(ST_BW2_CT).decode(),
+    _b64mod.b64encode(ST_BW2_MAC).decode())
+ST_BW2_LINE = ("$bitwarden2$*600000*YnJpamVzaEBicmlqZXNoLmNv*"
+               + ST_BW2_IV.hex() + "*" + ST_BW2_MAC.hex() + "*"
+               + ST_BW2_CT.hex())
+
+
 def self_test():
     # --- line assembly matches the hand-computed contract line
     assert format_bitwarden(ST_EMAIL, ST_ITER, ST_KEYHASH) == ST_LINE
@@ -1786,6 +1804,30 @@ def self_test():
     with tempfile.TemporaryDirectory() as td:
         res = scan_leveldb(td)
     assert res["hashes"] == [] and res["note"]
+
+    # --- modern Chrome envelope form {"__json__":true,"value":"<json>"}
+    # (bitwarden's serializationIndicator, live-profile shape 2026-11)
+    def _env(obj):
+        return json.dumps({"__json__": True,
+                           "value": json.dumps(obj)}).encode()
+
+    uid = "6aa257d2-f870-4e71-8f2c-acc8016017ce"
+    enc = ST_BW2_ENCSTRING
+    unlock = {"salt": "brijesh@brijesh.co",
+              "kdf": {"iterations": 600000, "kdfType": 0},
+              "masterKeyWrappedUserKey": enc}
+    env_records = {
+        "global_account_accounts": _env({uid: {"email": "brijesh@brijesh.co"}}),
+        "global_account_activeAccountId": _env(uid),
+        "user_%s_kdfConfig_kdfConfig" % uid: _env(
+            {"iterations": 600000, "kdfType": 0}),
+        "user_%s_masterPasswordUnlock_masterPasswordUnlockKey" % uid: _env(unlock),
+    }
+    decoded = {k: _json_layers(v) for k, v in env_records.items()}
+    res = _scan_records(decoded, "test")
+    assert len(res["hashes"]) == 1, res
+    assert res["hashes"][0]["mode"] == MODE_BITWARDEN2, res["hashes"]
+    assert res["hashes"][0]["hash"] == ST_BW2_LINE, res["hashes"][0]
 
     print("self-test OK")
 
