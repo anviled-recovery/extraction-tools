@@ -36,6 +36,7 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -84,6 +85,7 @@ ARGON_P = 1
 
 DEKINFO_MASTER_PASSWORD = "XSalsa20-Poly1305-X25519"
 DEKINFO_APPLICATION_KEY = "XChaCha20-Poly1305-HKDF-AppSecret"
+DEKINFO_VAULT_ITEM = "XChaCha20-Poly1305-IETF"  # vault items, not identity
 
 # ------------------------------------------------------------------ hashing
 
@@ -189,12 +191,12 @@ def _joined_value(toks, j):
     return value
 
 
-def _identity_candidates(payload):
-    """V8 payload -> list of identity-key field dicts (one per dekInfo
-    found). Field names pair with the immediately following string token
-    (V8 writes object key,value adjacently); sibling fields are the nearest
-    preceding pairs."""
-    toks = [t for _off, t in _v8_strings(payload)]
+def _candidates_from_tokens(toks):
+    """Ordered string-token list -> identity-key field dicts (one per
+    dekInfo found). Field names pair with the immediately following
+    string token (both V8 and Firefox structured-clone write object
+    key,value adjacently); sibling fields are the nearest preceding
+    pairs."""
     out = []
     for idx, t in enumerate(toks):
         if t != b"dekInfo" or idx + 1 >= len(toks):
@@ -211,6 +213,119 @@ def _identity_candidates(payload):
                 break
         out.append(ctx)
     return out
+
+
+def _identity_candidates(payload):
+    """V8 payload -> list of identity-key field dicts."""
+    return _candidates_from_tokens([t for _off, t in _v8_strings(payload)])
+
+
+# ------------------------------------------------- Firefox structured-clone
+# Firefox IndexedDB snappy-compresses object_data values, and the
+# decompressed buffer is Firefox's own structured-clone (NOT V8):
+# strings serialize as u32 (nchars | 0x80000000 when latin1), u32 tag
+# 0xFFFF0004, then content (verified on a live Firefox 145 profile
+# 2026-12-02: master identity record recovered byte-exact).
+
+def _snappy_decompress(buf, out_limit=64 * 1024 * 1024):
+    """Raw snappy block (varint uncompressed-length preamble, then
+    literal/copy elements) -> bytes, or None on any inconsistency.
+    Pure python — stdlib has no snappy and extractors stay stdlib-only."""
+    n = len(buf)
+    pos = 0
+    total = 0
+    shift = 0
+    while True:
+        if pos >= n or shift > 28:
+            return None
+        b = buf[pos]
+        pos += 1
+        total |= (b & 0x7F) << shift
+        if not b & 0x80:
+            break
+        shift += 7
+    if total > out_limit:
+        return None
+    out = bytearray()
+    while pos < n:
+        tag = buf[pos]
+        pos += 1
+        kind = tag & 3
+        if kind == 0:  # literal
+            ln = tag >> 2
+            if ln < 60:
+                ln += 1
+            else:
+                nb = ln - 59
+                if pos + nb > n:
+                    return None
+                ln = int.from_bytes(buf[pos:pos + nb], "little") + 1
+                pos += nb
+            if pos + ln > n:
+                return None
+            out += buf[pos:pos + ln]
+            pos += ln
+            continue
+        if kind == 1:
+            ln = ((tag >> 2) & 7) + 4
+            if pos >= n:
+                return None
+            off = ((tag & 0xE0) << 3) | buf[pos]
+            pos += 1
+        elif kind == 2:
+            ln = (tag >> 2) + 1
+            if pos + 2 > n:
+                return None
+            off = int.from_bytes(buf[pos:pos + 2], "little")
+            pos += 2
+        else:
+            ln = (tag >> 2) + 1
+            if pos + 4 > n:
+                return None
+            off = int.from_bytes(buf[pos:pos + 4], "little")
+            pos += 4
+        if off == 0 or off > len(out):
+            return None
+        for _ in range(ln):
+            out.append(out[-off])
+    if len(out) != total:
+        return None
+    return bytes(out)
+
+
+def _ff_sc_strings(buf):
+    """(offset, bytes) string tokens in a Firefox structured-clone
+    buffer: u32 nchars|0x80000000-latin1-flag, u32 tag 0xFFFF0004,
+    content. Tolerant — yields whatever parses, never raises."""
+    toks = []
+    i = 0
+    while True:
+        i = buf.find(b"\x04\x00\xff\xff", i)
+        if i < 4:
+            return toks
+        hdr = int.from_bytes(buf[i - 4:i], "little")
+        nchars = hdr & 0x7FFFFFFF
+        start = i + 4
+        consumed = False
+        if hdr & 0x80000000:
+            end = start + nchars
+            if 0 < nchars <= len(buf) - start:
+                toks.append((i - 4, buf[start:end]))
+                i = end
+                consumed = True
+        else:
+            end = start + nchars * 2
+            if 0 < nchars <= (len(buf) - start) // 2:
+                try:
+                    toks.append((i - 4, buf[start:end]
+                                 .decode("utf-16-le").encode("utf-8")))
+                    i = end
+                    consumed = True
+                except UnicodeDecodeError:
+                    pass
+        if not consumed:
+            i = start
+    return toks
 
 
 def _b64(value):
@@ -240,6 +355,8 @@ def _line_from_candidate(ctx, notes, where):
                      "wrapped identity key) — no password to crack, skipped"
                      % (where, label))
         return None
+    if dek == DEKINFO_VAULT_ITEM:
+        return None  # vault item record, not an identity key — expected
     if dek != DEKINFO_MASTER_PASSWORD:
         notes.append("%s (%s): unknown identity-key format (dekInfo %r) "
                      "— skipped" % (where, label, dek))
@@ -411,23 +528,77 @@ def firefox_profile_dirs():
     return sorted(out)
 
 
+def _ff_idb_rows(path):
+    """(key, value-bytes) from a Firefox IndexedDB .sqlite, copy-first so
+    a running browser's locks/WAL cannot break the read. Yields nothing
+    on any failure."""
+    with tempfile.TemporaryDirectory() as tmp:
+        main = os.path.basename(path)
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                shutil.copy2(path + suffix, os.path.join(tmp, main + suffix))
+            except OSError:
+                pass
+        try:
+            con = sqlite3.connect(
+                "file:%s?mode=ro" % os.path.join(tmp, main)
+                .replace("\\", "/"), uri=True)
+        except sqlite3.Error:
+            return
+        try:
+            for key, data in con.execute(
+                    "SELECT key, data FROM object_data"):
+                yield key, data
+        except sqlite3.Error:
+            return
+        finally:
+            con.close()
+
+
 def scan_firefox_idb_file(path):
-    """One Firefox IndexedDB .sqlite -> identity-key hash lines (the V8
-    scanner tolerates the surrounding sqlite pages)."""
-    try:
-        blob = open(path, "rb").read()
-    except OSError:
-        return {"hashes": [], "note": None}
+    """One Firefox IndexedDB .sqlite -> identity-key hash lines.
+    Firefox snappy-compresses object_data values and serializes records
+    in its own structured-clone — both layers are decoded here (the raw
+    file sweep remains as a last resort for pre-sqlite oddities)."""
     notes = []
     entries = []
     seen = set()
-    for ctx in _identity_candidates(blob):
-        one = _line_from_candidate(ctx, notes, "Firefox extension")
-        if one and one["hash"] not in seen:
-            seen.add(one["hash"])
-            entries.append(one)
-    return {"hashes": entries,
-            "note": notes[0] if notes else None}
+    rows = 0
+    for _key, data in _ff_idb_rows(path):
+        if not isinstance(data, (bytes, bytearray)):
+            continue
+        rows += 1
+        raw = bytes(data)
+        for buf in (_snappy_decompress(raw), raw):
+            if not buf:
+                continue
+            toks = [t for _o, t in _ff_sc_strings(buf)]
+            for ctx in _candidates_from_tokens(toks):
+                one = _line_from_candidate(ctx, notes,
+                                           "Firefox extension")
+                if one and one[0] not in seen:
+                    seen.add(one[0])
+                    entries.append({
+                        "hash": one[0], "mode": MODE_NORDPASS,
+                        "where": "Firefox extension, %s" % one[1]})
+    if not entries and not rows:
+        try:
+            blob = open(path, "rb").read()
+        except OSError:
+            return {"hashes": [], "note": None}
+        for ctx in _identity_candidates(blob):
+            one = _line_from_candidate(ctx, notes, "Firefox extension")
+            if one and one[0] not in seen:
+                seen.add(one[0])
+                entries.append({
+                    "hash": one[0], "mode": MODE_NORDPASS,
+                    "where": "Firefox extension, %s" % one[1]})
+    note = notes[0] if notes else None
+    if not entries and not note:
+        note = ("%s: no NordPass identity key found (the extension is "
+                "probably logged out here, or the account is "
+                "passwordless/SSO)" % path)
+    return {"hashes": entries, "note": note}
 
 
 def find_firefox_targets():
@@ -455,11 +626,25 @@ def find_firefox_targets():
                 if not name.endswith(".sqlite"):
                     continue
                 path = os.path.join(idb, name)
+                if path in seen:
+                    continue
                 try:
                     blob = open(path, "rb").read()
                 except OSError:
                     continue
-                if b"dekInfo" in blob and path not in seen:
+                hit = b"dekInfo" in blob
+                if not hit:
+                    # the token can hide behind snappy back-references —
+                    # probe the decompressed rows too
+                    for _k, data in _ff_idb_rows(path):
+                        if not isinstance(data, (bytes, bytearray)):
+                            continue
+                        raw = bytes(data)
+                        dec = _snappy_decompress(raw)
+                        if b"dekInfo" in raw or (dec and b"dekInfo" in dec):
+                            hit = True
+                            break
+                if hit:
                     seen.add(path)
                     found.append({"path": path,
                                   "where": "Firefox extension, profile %s"
@@ -534,8 +719,14 @@ def scan_target(target):
 
 
 def targets_from_path(path):
-    """--dir / Manual: accept an IndexedDB LevelDB folder, or a folder
-    containing one (browser profile, NordPass app-data root)."""
+    """--dir / Manual: accept a Firefox IndexedDB .sqlite file, an
+    IndexedDB LevelDB folder, or a folder containing either (browser
+    profile, NordPass app-data root)."""
+    if os.path.isfile(path):
+        if path.lower().endswith(".sqlite"):
+            return [{"kind": "firefox-idb", "path": path,
+                     "where": "Firefox extension"}]
+        return None
     if not os.path.isdir(path):
         return None
     try:
@@ -544,6 +735,13 @@ def targets_from_path(path):
         return None
     if any(n.lower().endswith((".log", ".ldb", ".sst")) for n in names):
         return [{"kind": "leveldb", "path": path, "where": "storage"}]
+    # an idb folder holding Firefox .sqlite databases (picked manually)
+    if any(n.endswith(".sqlite") for n in names):
+        out = [{"kind": "firefox-idb", "path": os.path.join(path, n),
+                "where": "Firefox extension"}
+               for n in sorted(names) if n.endswith(".sqlite")]
+        if out:
+            return out
     # a parent of one or more IndexedDB origin dirs (e.g. an "IndexedDB"
     # folder itself, picked manually)
     try:
@@ -1093,6 +1291,31 @@ def _fx_str(s):
     return b"\x22" + _varint_bytes(len(b)) + b
 
 
+def _fx_ff_str(s):
+    """Firefox structured-clone string: u32 nchars|latin1-flag, u32 tag
+    0xFFFF0004, content."""
+    b = s.encode("utf-8") if isinstance(s, str) else s
+    return ((len(b) | 0x80000000).to_bytes(4, "little")
+            + b"\x04\x00\xff\xff" + b)
+
+
+def _snappy_literal_wrap(data):
+    """Literal-only snappy stream (self-test fixture builder)."""
+    out = bytearray()
+    total = len(data)
+    while True:
+        b = total & 0x7F
+        total >>= 7
+        out.append(b | 0x80 if total else b)
+        if not total:
+            break
+    for i in range(0, len(data), 60):
+        chunk = data[i:i + 60]
+        out.append((len(chunk) - 1) << 2)
+        out += chunk
+    return bytes(out)
+
+
 def _fx_int(n):
     # kInt32, zigzag varint (non-negative here)
     return b"\x49" + _varint_bytes(n << 1)
@@ -1237,6 +1460,43 @@ def self_test():
                              base64.b64decode(v1[1]), bytes(24),
                              other_window, base64.b64decode(v1[2]))
     assert _dedupe_key(line_c) != _dedupe_key(out[0][0])
+
+    # --- snappy: pure-python decoder round-trips literal streams and
+    # copy elements, rejects garbage
+    assert _snappy_decompress(_snappy_literal_wrap(b"")) == b""
+    payload = bytes(range(256)) * 5
+    assert _snappy_decompress(_snappy_literal_wrap(payload)) == payload
+    # literal "abcd" + copy-1 (len 4, offset 4) -> "abcdabcd"
+    assert _snappy_decompress(b"\x08\x0cabcd\x01\x04") == b"abcdabcd"
+    assert _snappy_decompress(b"\x08\x0cabcd\x01\x05") is None  # bad offset
+    assert _snappy_decompress(b"\xff\xff\xff\xff\xff") is None  # junk
+
+    # --- Firefox end-to-end: FF structured-clone record, snappy-wrapped
+    # and raw, inside a synthetic object_data sqlite
+    v1 = ST_VECTORS[0]
+    ff_rec = (b"\x00\x00\x08\x00\xff\xff"
+              + _fx_ff_str("userEmail") + _fx_ff_str(ST_EMAIL)
+              + _fx_ff_str("identity") + b"\x00\x00\x08\x00\xff\xff"
+              + _fx_ff_str("salt") + _fx_ff_str(v1[1])
+              + _fx_ff_str("publicKey") + _fx_ff_str(v1[2])
+              + _fx_ff_str("encryptedPrivateKey") + _fx_ff_str(v1[3])
+              + _fx_ff_str("dekInfo") + _fx_ff_str(DEKINFO_MASTER_PASSWORD)
+              + _fx_ff_str("version") + _fx_ff_str("1.0.0"))
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "124639221NsosradP.sqlite")
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE object_data (key BLOB, data BLOB)")
+        con.execute("INSERT INTO object_data VALUES (?, ?)",
+                    (b"\x30key1", _snappy_literal_wrap(ff_rec)))
+        con.execute("INSERT INTO object_data VALUES (?, ?)",
+                    (b"\x30key2", ff_rec))  # uncompressed row parses too
+        con.execute("INSERT INTO object_data VALUES (?, ?)",
+                    (b"\x30key3", b"\x00\x01junk"))
+        con.commit()
+        con.close()
+        res = scan_firefox_idb_file(db)
+    assert [h["hash"] for h in res["hashes"]] == [v1[4]], res
+    assert res["hashes"][0]["where"].endswith(ST_EMAIL), res
 
     # --- end-to-end: synthetic extension IndexedDB (two accounts)
     with tempfile.TemporaryDirectory() as td:
