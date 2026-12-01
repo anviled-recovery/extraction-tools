@@ -32,9 +32,10 @@ Storage probed (offline, read-only, copy-first):
       %LOCALAPPDATA%\\Siber Systems\\AI RoboForm\\ root as fallback.
   (b) Browser extension (Chrome, Edge, Brave, ...): the Chromium IndexedDB
       of extension pnlccmojcmeohlpggmfnbbiapkmbliob, record keys
-      ["profiles", <id>, "user-data.rfo"] (found by scanning for the
-      "onefile1" container magic, so the exact IndexedDB record encoding
-      does not matter).
+      ["profiles", <id>, "user-data.rfo"]. Blob values live OUTSIDE the
+      leveldb in the .indexeddb.blob sibling directory (raw bytes), so
+      both are scanned for the "onefile1" container magic and the exact
+      IndexedDB record encoding does not matter.
 
 Skipped honestly (a note is printed, never a useless line): profiles with
 no master password (vault stored unencrypted), the legacy v7-era
@@ -546,18 +547,32 @@ def scan_indexeddb_dir(db_dir, blob_dir=None, source_hint=None):
     if blob_dir and os.path.isdir(blob_dir):
         with tempfile.TemporaryDirectory() as tmp:
             failures2 = copy_to_temp(blob_dir, tmp)
+            blob_files = []
             for root, _dirs, files in os.walk(tmp):
                 for name in files:
-                    p = os.path.join(root, name)
-                    try:
-                        with open(p, "rb") as f:
-                            data = f.read(MAX_FILE_SCAN + 1)
-                    except OSError:
-                        continue
-                    for mode, line, label in _scan_bytes_for_onefile(
-                            data, blob_dir, notes):
-                        entries.append({"hash": line, "mode": mode,
-                                        "where": label})
+                    blob_files.append(os.path.join(root, name))
+            concat = bytearray()
+            for p in sorted(blob_files):
+                try:
+                    with open(p, "rb") as f:
+                        data = f.read(MAX_FILE_SCAN + 1)
+                except OSError:
+                    continue
+                for mode, line, label in _scan_bytes_for_onefile(
+                        data, blob_dir, notes):
+                    entries.append({"hash": line, "mode": mode,
+                                    "where": label})
+                # a vault chunked across several blob files only shows
+                # its magic in the first chunk — scan the concatenation
+                # too (framing checksums reject spans crossing into
+                # unrelated files)
+                if len(concat) <= MAX_FILE_SCAN:
+                    concat += data
+            if concat:
+                for mode, line, label in _scan_bytes_for_onefile(
+                        bytes(concat), blob_dir, notes):
+                    entries.append({"hash": line, "mode": mode,
+                                    "where": label})
             if failures2:
                 notes.append("%s: could not copy %s — close the browser "
                              "and run again"
@@ -887,15 +902,33 @@ def browser_label_for(store_path):
     return parts[-2] if len(parts) >= 2 else store_path
 
 
-def _probe_indexeddb(db_dir):
-    """Light direct read: does this IndexedDB leveldb mention onefile1
-    anywhere? Best effort — locked files simply yield False."""
+def _probe_indexeddb(db_dir, blob_dir=None):
+    """Light direct read: does this IndexedDB hold a RoboForm vault?
+    Three signals, cheapest first: the user-data.rfo name in a record
+    key, the onefile1 container magic in a record value, and the magic
+    in the external .blob sibling — Chromium stores Blob values OUTSIDE
+    the leveldb, so a vault held as a Blob leaves no magic in the
+    leveldb itself. Best effort — locked files simply yield False."""
     try:
-        for _key, value in leveldb_payloads(db_dir):
+        for key, value in leveldb_payloads(db_dir):
+            if key and b"user-data.rfo" in key:
+                return True
             if ONEFILE_MAGIC in value:
                 return True
     except Exception:
         pass
+    if blob_dir and os.path.isdir(blob_dir):
+        for root, _dirs, files in os.walk(blob_dir):
+            for name in files:
+                p = os.path.join(root, name)
+                try:
+                    if os.path.getsize(p) > 64 * 1024 * 1024:
+                        continue
+                    with open(p, "rb") as f:
+                        if ONEFILE_MAGIC in f.read(16 * 1024 * 1024):
+                            return True
+                except OSError:
+                    continue
     return False
 
 
@@ -918,41 +951,41 @@ def find_stores(roots=None):
     import glob as _glob
 
     candidates = []
+    # browser profile shapes seen in the wild, relative to a scan root:
+    #   <V>/User Data/<profile>/IndexedDB           (Vivaldi)
+    #   <V>/<B>/User Data/<profile>/IndexedDB       (Google\Chrome,
+    #                                              Microsoft\Edge — Windows)
+    #   <V>/<V2>/<B>/User Data/<profile>/IndexedDB  (BraveSoftware\Brave-Browser)
+    #   <V>/<B>/<profile>/IndexedDB                 (chromium, Opera Stable)
+    shapes = (
+        os.path.join("*", "User Data", "*", "IndexedDB"),
+        os.path.join("*", "*", "User Data", "*", "IndexedDB"),
+        os.path.join("*", "*", "*", "User Data", "*", "IndexedDB"),
+        os.path.join("*", "*", "IndexedDB"),
+    )
+    names = tuple(
+        "chrome-extension_%s_0.indexeddb.leveldb" % ext_id
+        for ext_id in ROBOFORM_EXTENSION_IDS) + (
+        # the roboform.com WEB APP in the browser (no extension install):
+        # its IndexedDB lives under the https origin dirs
+        "https_*.roboform.com_0.indexeddb.leveldb",)
     for root in roots or scan_roots():
-        for ext_id in ROBOFORM_EXTENSION_IDS:
-            patterns = (
-                os.path.join(root, "*", "User Data", "*", "IndexedDB",
-                             "chrome-extension_%s_0.indexeddb.leveldb"
-                             % ext_id),
-                os.path.join(root, "*", "*", "IndexedDB",
-                             "chrome-extension_%s_0.indexeddb.leveldb"
-                             % ext_id),
-            )
-            for pat in patterns:
-                for cand in _glob.glob(pat):
+        for shape in shapes:
+            for name in names:
+                for cand in _glob.glob(os.path.join(root, shape, name)):
                     if os.path.isdir(cand):
                         candidates.append(cand)
 
-        # the roboform.com WEB APP in the browser (no extension install):
-        # its IndexedDB lives under the https origin dirs
-        for pat in (
-            os.path.join(root, "*", "User Data", "*", "IndexedDB",
-                         "https_*.roboform.com_0.indexeddb.leveldb"),
-            os.path.join(root, "*", "*", "IndexedDB",
-                         "https_*.roboform.com_0.indexeddb.leveldb"),
-        ):
-            for cand in _glob.glob(pat):
-                if os.path.isdir(cand):
-                    candidates.append(cand)
-
     if not candidates:
         # fallback: shallow walk for non-standard layouts (portable
-        # browsers, app-sandboxed profiles)
+        # browsers, app-sandboxed profiles). Depth must reach the
+        # CHILDREN of <profile>/IndexedDB: on Windows Chrome that is
+        # root/<V>/<B>/User Data/<profile>/IndexedDB/<db> — 6 levels.
         for root in roots or scan_roots():
             stack = [(root, 0)]
             while stack:
                 path, depth = stack.pop()
-                if depth >= 5:
+                if depth >= 6:
                     continue
                 try:
                     with os.scandir(path) as it:
@@ -965,11 +998,13 @@ def find_stores(roots=None):
                                 continue
                             name = entry.name
                             if name.endswith(".indexeddb.leveldb"):
-                                for ext_id in ROBOFORM_EXTENSION_IDS:
-                                    if name.startswith(
-                                            "chrome-extension_%s_0" % ext_id):
-                                        candidates.append(entry.path)
-                                        break
+                                if any(name.startswith(
+                                        "chrome-extension_%s_0" % ext_id)
+                                        for ext_id in ROBOFORM_EXTENSION_IDS):
+                                    candidates.append(entry.path)
+                                elif name.startswith("https_") and \
+                                        ".roboform.com_0." in name:
+                                    candidates.append(entry.path)
                                 continue
                             if name.lower() not in SKIP_DIRS_BROWSER:
                                 stack.append((entry.path, depth + 1))
@@ -979,9 +1014,9 @@ def find_stores(roots=None):
     for cand in sorted(set(candidates)):
         if cand in seen:
             continue
-        if _probe_indexeddb(cand):
+        blob_dir = cand[:-len(".leveldb")] + ".blob"
+        if _probe_indexeddb(cand, blob_dir):
             seen.add(cand)
-            blob_dir = cand[:-len(".leveldb")] + ".blob"
             parent = os.path.basename(os.path.dirname(
                 os.path.dirname(cand)))
             found.append({
@@ -1666,6 +1701,93 @@ def self_test():
         res = scan_indexeddb_dir(db, blob_dir)
     assert len(res["hashes"]) == 1, res
     assert res["hashes"][0]["hash"] == ST_LIVE_LINE, res
+
+    # ------------- blob-only vault: the leveldb holds just a blob
+    # reference (real Chromium stores Blob values OUTSIDE the leveldb),
+    # so both the probe and the scan must follow the .blob sibling
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(
+            td, "chrome-extension_%s_0.indexeddb.leveldb"
+                % ROBOFORM_EXTENSION_IDS[0])
+        os.makedirs(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b'\x01\x30profiles\x00\x00\x08user-data.rfo',
+             b"\xff\x0d\x62\x18blob-reference-without-magic"),
+        ])
+        blob_dir = os.path.join(
+            td, "chrome-extension_%s_0.indexeddb.blob"
+                % ROBOFORM_EXTENSION_IDS[0])
+        os.makedirs(os.path.join(blob_dir, "1"))
+        with open(os.path.join(blob_dir, "1", "00"), "wb") as f:
+            f.write(blob)
+        assert _probe_indexeddb(db), "user-data.rfo key alone must probe"
+        assert _probe_indexeddb(db, blob_dir)
+        res = scan_indexeddb_dir(db, blob_dir)
+        assert len(res["hashes"]) == 1, res
+        assert res["hashes"][0]["hash"] == ST_LIVE_LINE, res
+
+    # ------------- probe via the .blob sibling alone: generic keys and
+    # no magic in the leveldb at all — only the blob files carry it
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "x.indexeddb.leveldb")
+        os.makedirs(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"preferences", b"\x01{}"),
+        ])
+        blob_dir = os.path.join(td, "x.indexeddb.blob")
+        os.makedirs(blob_dir)
+        with open(os.path.join(blob_dir, "00"), "wb") as f:
+            f.write(blob)
+        assert not _probe_indexeddb(db)
+        assert _probe_indexeddb(db, blob_dir)
+
+    # ------------- vault chunked across several blob files: the magic
+    # sits in chunk 1, the container spans both — the concatenation pass
+    # must still extract it
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "x.indexeddb.leveldb")
+        os.makedirs(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"profiles", b"\x01{}"),
+        ])
+        blob_dir = os.path.join(td, "x.indexeddb.blob")
+        os.makedirs(blob_dir)
+        half = len(blob) // 2
+        with open(os.path.join(blob_dir, "00"), "wb") as f:
+            f.write(blob[:half])
+        with open(os.path.join(blob_dir, "01"), "wb") as f:
+            f.write(blob[half:])
+        res = scan_indexeddb_dir(db, blob_dir)
+        assert len(res["hashes"]) == 1, res
+        assert res["hashes"][0]["hash"] == ST_LIVE_LINE, res
+
+    # ------------- Windows browser depth: root/<Vendor>/<Browser>/
+    # User Data/<profile>/IndexedDB must be reached by the glob AND by
+    # the fallback walk (both used to miss it on Windows Chrome)
+    import glob as _glob_mod
+    with tempfile.TemporaryDirectory() as td:
+        for rel in (os.path.join("Google", "Chrome"),
+                    os.path.join("BraveSoftware", "Brave-Browser")):
+            db = os.path.join(
+                td, rel, "User Data", "Default", "IndexedDB",
+                "chrome-extension_%s_0.indexeddb.leveldb"
+                % ROBOFORM_EXTENSION_IDS[0])
+            os.makedirs(db)
+            _write_log(os.path.join(db, "000003.log"), [
+                (b'\x01\x30profiles\x00\x00\x08user-data.rfo',
+                 b"\xff\x0d\x42\x80\x04" + blob)])
+            hit = [s for s in find_stores(roots=[td]) if s["path"] == db]
+            assert hit, (rel, "glob missed the store")
+            res = route_scan(hit[0])
+            assert res["hashes"][0]["hash"] == ST_LIVE_LINE, res
+            real_glob = _glob_mod.glob
+            _glob_mod.glob = lambda pat: []
+            try:
+                hit2 = [s for s in find_stores(roots=[td])
+                        if s["path"] == db]
+            finally:
+                _glob_mod.glob = real_glob
+            assert hit2, (rel, "fallback walk missed the store")
 
     # ---------------- generic folder sweep: .rfo + raw sqlite (Firefox-ish)
     with tempfile.TemporaryDirectory() as td:
