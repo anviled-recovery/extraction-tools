@@ -309,19 +309,42 @@ def scan_leveldb(db_dir, where="storage"):
     seen = set()
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
+        saw_profile = False   # userEmail/userInfo tokens (any cache record)
+        saw_dek = False       # any dekInfo token (an identity record exists)
+        saw_fields = False    # encryptedPrivateKey token (full key material)
         for _key, value in leveldb_payloads(tmp):
             if not isinstance(value, (bytes, bytearray)):
                 continue
-            for line, label in extract_from_payload(bytes(value), notes,
-                                                    where):
+            v = bytes(value)
+            if b"dekInfo" in v:
+                saw_dek = True
+            if b"encryptedPrivateKey" in v:
+                saw_fields = True
+            if b"userEmail" in v or b"userInfo" in v:
+                saw_profile = True
+            for line, label in extract_from_payload(v, notes, where):
                 if line not in seen:
                     seen.add(line)
                     entries.append({"hash": line, "mode": MODE_NORDPASS,
                                     "where": "%s, %s" % (where, label)})
     note = None
     if not entries:
-        note = ("%s: no NordPass identity key found (the user is probably "
-                "logged out, or uses a passwordless/SSO account)" % db_dir)
+        if saw_dek and saw_fields:
+            detail = ("the identity record IS present but could not be "
+                      "parsed — please send us this exact message")
+        elif saw_dek:
+            detail = ("identity records were seen but without the full "
+                      "key material — unlock the vault in the extension "
+                      "once and run again")
+        elif saw_profile:
+            detail = ("the extension cached only the basic account "
+                      "profile (no identity key yet) — open the "
+                      "extension, unlock the vault once, then run again")
+        else:
+            detail = ("no NordPass cache records at all — the extension "
+                      "was probably never logged in on this browser "
+                      "profile, or the account is passwordless/SSO")
+        note = "%s: no NordPass identity key found (%s)" % (db_dir, detail)
     for n2 in notes:
         note = "%s; %s" % (note, n2) if note else n2
     if failures:
