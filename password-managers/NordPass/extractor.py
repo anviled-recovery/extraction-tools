@@ -365,6 +365,86 @@ def browser_label_for(idb_path):
 
 # ---------------------------------------------------------------- discovery
 
+def firefox_profile_dirs():
+    """Existing Firefox profile directories on this machine."""
+    system = platform.system()
+    home = os.path.expanduser("~")
+    if system == "Windows":
+        root = os.path.join(os.environ.get(
+            "APPDATA", os.path.join(home, "AppData", "Roaming")),
+            "Mozilla", "Firefox", "Profiles")
+    elif system == "Darwin":
+        root = os.path.join(home, "Library", "Application Support",
+                            "Firefox", "Profiles")
+    else:
+        root = os.path.join(home, ".mozilla", "firefox")
+    out = []
+    try:
+        for entry in os.scandir(root):
+            if entry.is_dir(follow_symlinks=False):
+                out.append(entry.path)
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def scan_firefox_idb_file(path):
+    """One Firefox IndexedDB .sqlite -> identity-key hash lines (the V8
+    scanner tolerates the surrounding sqlite pages)."""
+    try:
+        blob = open(path, "rb").read()
+    except OSError:
+        return {"hashes": [], "note": None}
+    notes = []
+    entries = []
+    seen = set()
+    for ctx in _identity_candidates(blob):
+        one = _line_from_candidate(ctx, notes, "Firefox extension")
+        if one and one["hash"] not in seen:
+            seen.add(one["hash"])
+            entries.append(one)
+    return {"hashes": entries,
+            "note": notes[0] if notes else None}
+
+
+def find_firefox_targets():
+    """-> [{'path', 'where', 'kind'}] Firefox extension IndexedDB files
+    that mention an identity-key record (dekInfo present)."""
+    found = []
+    seen = set()
+    for profile in firefox_profile_dirs():
+        default = os.path.join(profile, "storage", "default")
+        try:
+            origins = [e.path for e in os.scandir(default)
+                       if e.is_dir(follow_symlinks=False)
+                       and e.name.startswith("moz-extension+++")]
+        except OSError:
+            continue
+        for origin in origins:
+            idb = os.path.join(origin, "idb")
+            if not os.path.isdir(idb):
+                continue
+            try:
+                names = os.listdir(idb)
+            except OSError:
+                continue
+            for name in names:
+                if not name.endswith(".sqlite"):
+                    continue
+                path = os.path.join(idb, name)
+                try:
+                    blob = open(path, "rb").read()
+                except OSError:
+                    continue
+                if b"dekInfo" in blob and path not in seen:
+                    seen.add(path)
+                    found.append({"path": path,
+                                  "where": "Firefox extension, profile %s"
+                                           % os.path.basename(profile),
+                                  "kind": "firefox-idb"})
+    return found
+
+
 def find_stores():
     """-> [{'kind', 'path', 'where'}] NordPass IndexedDB dirs: Chromium
     extension profiles and the desktop Electron app."""
@@ -421,10 +501,12 @@ def find_stores():
 
 def find_all_targets():
     """All NordPass storage present on this machine."""
-    return find_stores()
+    return find_stores() + find_firefox_targets()
 
 
 def scan_target(target):
+    if target.get("kind") == "firefox-idb":
+        return scan_firefox_idb_file(target["path"])
     return scan_leveldb(target["path"], target["where"])
 
 
