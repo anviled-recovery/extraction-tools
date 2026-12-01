@@ -933,6 +933,18 @@ def find_stores(roots=None):
                     if os.path.isdir(cand):
                         candidates.append(cand)
 
+        # the roboform.com WEB APP in the browser (no extension install):
+        # its IndexedDB lives under the https origin dirs
+        for pat in (
+            os.path.join(root, "*", "User Data", "*", "IndexedDB",
+                         "https_*.roboform.com_0.indexeddb.leveldb"),
+            os.path.join(root, "*", "*", "IndexedDB",
+                         "https_*.roboform.com_0.indexeddb.leveldb"),
+        ):
+            for cand in _glob.glob(pat):
+                if os.path.isdir(cand):
+                    candidates.append(cand)
+
     if not candidates:
         # fallback: shallow walk for non-standard layouts (portable
         # browsers, app-sandboxed profiles)
