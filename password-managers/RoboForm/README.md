@@ -73,6 +73,7 @@ Usually not needed — for guided support sessions only:
 | --- | --- |
 | `--dir PATH` | Scan a specific vault file (`_user-data.rfo`) or a folder, skip the menu |
 | `--all` | Extract from every detected installation without prompting |
+| `--include-backups` | Also extract backup/secondary containers (desktop backups, extension sync-state and app-data copies) — normally only the current vault line is emitted |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
 
