@@ -529,18 +529,95 @@ def copy_to_temp(src_dir, dst):
 
 # ------------------------------------------------- browser extension scan
 
-def scan_indexeddb_dir(db_dir, blob_dir=None, source_hint=None):
+# RoboForm's extension IndexedDB file layout (verified in the v10 bundle,
+# module 5240 / the aC/aK file-save path): record keys are
+# [...profile, "<file>", <part>] with part in {"body", "etag",
+# "sync-state", "sync-etag"}; "body" and "sync-state" values are Blobs
+# (the bytes live in the .blob sibling, files named by blob number), the
+# etags are plain strings. app-data.rfo is a separate container under the
+# same master password but NOT the vault, and "sync-state" is an
+# encrypted sync-metadata container — both must be skipped by default or
+# one account yields three hash lines.
+
+def _rfo_key_category(key):
+    """Classify a record key: 'vault' is user-data.rfo body (the only
+    container emitted by default)."""
+    if not key:
+        return "blob"
+    if b"app-data.rfo" in key:
+        return "app-data"
+    if b"backup" in key:
+        return "backup"
+    if b"user-data.rfo" in key:
+        if b"sync-state" in key or b"sync-etag" in key:
+            return "sync-state"
+        if b"etag" in key and b"body" not in key:
+            return "etag"
+        return "vault"
+    return "blob"
+
+
+def _ssv_blob_sizes(value):
+    """Byte sizes of Blob references inside a V8-serialized value
+    (tag 'b', one-byte-string uuid, string mime type, u64le size).
+    Tolerant — returns whatever parses, never raises."""
+    sizes = []
+    i = 0
+    while True:
+        i = value.find(b"\x62\x22", i)
+        if i < 0:
+            return sizes
+        p = i + 2
+        ok = False
+        if p < len(value):
+            ln = value[p]  # short uuids: single-byte varint
+            if 0 < ln <= 0x3F and p + 1 + ln + 2 < len(value):
+                uuid = value[p + 1:p + 1 + ln]
+                if all(32 <= c < 127 for c in uuid):
+                    q = p + 1 + ln
+                    if value[q] in (0x22, 0x53) and q + 1 < len(value):
+                        ln2 = value[q + 1]
+                        r = q + 2 + ln2
+                        if r + 8 <= len(value):
+                            (size,) = struct.unpack_from("<Q", value, r)
+                            if size > 0:
+                                sizes.append(size)
+                                ok = True
+        i = (r + 8) if ok else i + 2
+
+
+def scan_indexeddb_dir(db_dir, blob_dir=None, source_hint=None,
+                       include_backups=False):
     """Scan one Chromium IndexedDB leveldb (and its .blob sibling) for
     RoboForm OneFile vaults. The container carries its own magic, so the
-    exact IndexedDB record encoding does not matter."""
+    exact IndexedDB record encoding does not matter. Blob values are
+    paired back to their record keys by exact byte size (the SSV blob
+    reference carries the size), so the current user-data.rfo body can
+    be told apart from app-data / sync-state / backup containers."""
     entries = []
     notes = []
+    ref_cats = {}  # blob byte size -> record-key category
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        for _key, value in leveldb_payloads(tmp):
+        db_mtime = 0.0
+        for name in os.listdir(tmp):
+            try:
+                db_mtime = max(db_mtime, os.path.getmtime(
+                    os.path.join(tmp, name)))
+            except OSError:
+                pass
+        for key, value in leveldb_payloads(tmp):
+            cat = _rfo_key_category(key)
+            for size in _ssv_blob_sizes(value):
+                if ref_cats.get(size, cat) != cat:
+                    ref_cats[size] = "blob"  # ambiguous size — no pairing
+                else:
+                    ref_cats.setdefault(size, cat)
             for mode, line, label in _scan_bytes_for_onefile(
                     value, db_dir, notes):
-                entries.append({"hash": line, "mode": mode, "where": label})
+                entries.append({"hash": line, "mode": mode, "where": label,
+                                "cat": cat, "mtime": db_mtime,
+                                "size": len(value)})
     if failures:
         notes.append("%s: could not copy %s — close the browser and run "
                      "again" % (db_dir, ", ".join(failures)))
@@ -552,16 +629,21 @@ def scan_indexeddb_dir(db_dir, blob_dir=None, source_hint=None):
                 for name in files:
                     blob_files.append(os.path.join(root, name))
             concat = bytearray()
+            concat_mtime = 0.0
             for p in sorted(blob_files):
                 try:
                     with open(p, "rb") as f:
                         data = f.read(MAX_FILE_SCAN + 1)
+                    mtime = os.path.getmtime(p)
                 except OSError:
                     continue
+                concat_mtime = max(concat_mtime, mtime)
+                cat = ref_cats.get(len(data), "blob")
                 for mode, line, label in _scan_bytes_for_onefile(
                         data, blob_dir, notes):
                     entries.append({"hash": line, "mode": mode,
-                                    "where": label})
+                                    "where": label, "cat": cat,
+                                    "mtime": mtime, "size": len(data)})
                 # a vault chunked across several blob files only shows
                 # its magic in the first chunk — scan the concatenation
                 # too (framing checksums reject spans crossing into
@@ -572,7 +654,9 @@ def scan_indexeddb_dir(db_dir, blob_dir=None, source_hint=None):
                 for mode, line, label in _scan_bytes_for_onefile(
                         bytes(concat), blob_dir, notes):
                     entries.append({"hash": line, "mode": mode,
-                                    "where": label})
+                                    "where": label, "cat": "blob",
+                                    "mtime": concat_mtime,
+                                    "size": len(concat)})
             if failures2:
                 notes.append("%s: could not copy %s — close the browser "
                              "and run again"
@@ -585,6 +669,25 @@ def scan_indexeddb_dir(db_dir, blob_dir=None, source_hint=None):
         if source_hint:
             e = dict(e, where="%s (%s)" % (e["where"], source_hint))
         uniq.append(e)
+    if not include_backups and len(uniq) > 1:
+        vaults = [e for e in uniq if e["cat"] == "vault"]
+        kept = None
+        if len(vaults) == 1:
+            kept = vaults[0]
+        elif not vaults:
+            # categories unknown (unpaired blobs): keep the newest
+            # container — the current revision is written last
+            kept = max(uniq, key=lambda e: (e["mtime"], e["size"]))
+        else:
+            kept = vaults[0]
+        skipped = len(uniq) - 1
+        notes.append(
+            "kept the current user-data.rfo vault only; %d other "
+            "container(s) skipped (sync-state/app-data/older copies) — "
+            "rerun with --include-backups to extract them all" % skipped)
+        uniq = [kept]
+    uniq = [{k: v for k, v in e.items()
+             if k in ("hash", "mode", "where")} for e in uniq]
     note = None
     for n in notes[:8]:
         note = _merge_note(note, n)
@@ -1077,7 +1180,8 @@ def route_scan(target, include_backups=False):
         return scan_generic_dir(path, source_hint="Firefox extension")
     if kind == "idb":
         return scan_indexeddb_dir(path, target.get("blob_dir"),
-                                  browser_label_for(path))
+                                  browser_label_for(path),
+                                  include_backups=include_backups)
     return scan_generic_dir(path)
 
 
@@ -1725,6 +1829,49 @@ def self_test():
         res = scan_indexeddb_dir(db, blob_dir)
         assert len(res["hashes"]) == 1, res
         assert res["hashes"][0]["hash"] == ST_LIVE_LINE, res
+
+    # ------------- server mirror: one account, three containers in the
+    # extension IndexedDB (user-data.rfo body + sync-state + app-data.rfo
+    # body). Default must emit ONLY the current user-data.rfo vault body;
+    # --include-backups emits all three. Blob references are paired to
+    # record keys by exact byte size (real Chromium .blob files are
+    # named by blob number, not uuid — e.g. <db>/2/00/11).
+    def _st_ssv_blob_ref(size):
+        return (b"\xff\x0d\x62\x22\x20"
+                + b"0123456789abcdef0123456789abcdef"
+                + b"\x22\x18application/octet-stream"
+                + struct.pack("<Q", size))
+    v1 = bytes.fromhex(ST_V1_GCM_SHA512_1M_BLOB_HEX) + b"\x00" * 13
+    v7 = bytes.fromhex(ST_V7_CBC_SHA256_DESKTOP_BLOB_HEX) + b"\x00" * 7
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(
+            td, "chrome-extension_%s_0.indexeddb.leveldb"
+                % ROBOFORM_EXTENSION_IDS[0])
+        os.makedirs(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b'\x01\x30profiles\x00\x00\x08user-data.rfo\x00body',
+             _st_ssv_blob_ref(len(blob))),
+            (b'\x01\x30profiles\x00\x00\x08user-data.rfo\x00etag',
+             b'"B20F000000000000EE100F6B"'),
+            (b'\x01\x30profiles\x00\x00\x08user-data.rfo\x00sync-state',
+             _st_ssv_blob_ref(len(v7))),
+            (b'\x01\x30profiles\x00\x00\x08app-data.rfo\x00body',
+             _st_ssv_blob_ref(len(v1))),
+        ])
+        blob_dir = os.path.join(
+            td, "chrome-extension_%s_0.indexeddb.blob"
+                % ROBOFORM_EXTENSION_IDS[0])
+        os.makedirs(os.path.join(blob_dir, "2", "00"))
+        for name, data in (("11", blob), ("12", v7), ("13", v1)):
+            with open(os.path.join(blob_dir, "2", "00", name), "wb") as f:
+                f.write(data)
+        res = scan_indexeddb_dir(db, blob_dir)
+        assert [h["hash"] for h in res["hashes"]] == [ST_LIVE_LINE], res
+        assert res["note"] and "skipped" in res["note"], res
+        res_all = scan_indexeddb_dir(db, blob_dir, include_backups=True)
+        got = sorted(h["hash"] for h in res_all["hashes"])
+        assert got == sorted([ST_LIVE_LINE, ST_V1_GCM_SHA512_1M_LINE,
+                              ST_V7_CBC_SHA256_DESKTOP_LINE]), res_all
 
     # ------------- probe via the .blob sibling alone: generic keys and
     # no magic in the leveldb at all — only the blob files carry it
