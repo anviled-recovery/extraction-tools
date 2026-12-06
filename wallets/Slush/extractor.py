@@ -134,25 +134,49 @@ def parse_vault_json(blob, notes):
     return format_hash(rounds, salt, iv, ct16)
 
 
-def scan_dir(db_dir):
+def scan_dir(db_dir, all_records=False):
     """Scan an IndexedDB LevelDB directory for Slush passworder vaults.
     The folder is copied to a temporary directory first so a running
-    browser's file locks cannot break the read."""
+    browser's file locks cannot break the read.
+
+    Every per-secret record (mnemonic__<uuid>, imported__<uuid>) is
+    encrypted under the SAME vault password with its own salt — so one
+    profile can hold many verifier records that all crack with the same
+    password. Default emission is ONE line per profile (the mnemonic
+    record when present); all_records=True emits every record."""
     entries = []
     seen = set()
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        for _key, value in leveldb_payloads(tmp):
+        for key, value in leveldb_payloads(tmp):
             if not isinstance(value, (bytes, bytearray)):
                 continue
+            if key and b"mnemonic__" in key:
+                cat = 0
+            elif key and b"imported__" in key:
+                cat = 1
+            else:
+                cat = 2
             for blob in _iter_json_objects(bytes(value)):
                 h = parse_vault_json(blob, [])
                 if h and h not in seen:
                     seen.add(h)
                     entries.append({"hash": h, "mode": MODE_SLUSH,
-                                    "where": "idb-keyval vault"})
+                                    "where": "idb-keyval vault", "cat": cat})
 
     note = None
+    if not all_records and len(entries) > 1:
+        entries.sort(key=lambda e: (e["cat"], e["hash"]))
+        kept = entries[0]
+        kind = {0: "mnemonic", 1: "imported-account",
+                2: "first found"}[kept["cat"]]
+        note = ("kept one %s record (every per-secret record shares the "
+                "same vault password, so one verifier is enough); %d "
+                "record(s) skipped — rerun with --all-records to emit "
+                "them all" % (kind, len(entries) - 1))
+        entries = entries[:1]
+    entries = [{k: v for k, v in e.items() if k != "cat"}
+               for e in entries]
     if not entries:
         note = ("%s: no Slush vault records found (the wallet may "
                 "be empty or never set up)" % db_dir)
@@ -982,6 +1006,28 @@ def self_test():
     assert res["note"] is None and len(res["hashes"]) == 1, res
     assert res["hashes"][0]["hash"] == ST_E2_LINE, res
 
+    # --- 4b. one line per profile by default (mnemonic preferred over
+    # imported accounts); --all-records emits every per-secret record
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        syn_data = base64.b64encode(bytes(range(48))).decode()
+        syn_iv = base64.b64encode(bytes(range(16))).decode()
+        syn_salt = base64.b64encode(bytes(range(32))).decode()
+        syn_salt2 = base64.b64encode(bytes(range(31, -1, -1))).decode()
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"idb-key:imported__uuid-2",
+             _vault_record(syn_data, syn_iv, syn_salt, True)),
+            (b"idb-key:mnemonic__uuid-1", v8ish),
+            (b"idb-key:imported__uuid-3",
+             _vault_record(syn_data, syn_iv, syn_salt2, True)),
+        ])
+        res = scan_dir(db)
+        assert [h["hash"] for h in res["hashes"]] == [ST_E2_LINE], res
+        assert res["note"] and "skipped" in res["note"], res
+        res_all = scan_dir(db, all_records=True)
+        assert len(res_all["hashes"]) == 3, res_all
+
     # --- 5. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
         res = scan_dir(td)
@@ -1013,6 +1059,11 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
+    parser.add_argument("--all-records", action="store_true",
+                        help="emit every per-secret vault record "
+                             "(mnemonic + each imported account) instead "
+                             "of one line per profile — all share the "
+                             "same vault password")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
@@ -1072,7 +1123,7 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_dir(t["path"])
+            result = scan_dir(t["path"], all_records=args.all_records)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
