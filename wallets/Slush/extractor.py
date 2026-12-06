@@ -142,15 +142,22 @@ def scan_dir(db_dir, all_records=False):
     Every per-secret record (mnemonic__<uuid>, imported__<uuid>) is
     encrypted under the SAME vault password with its own salt — so one
     profile can hold many verifier records that all crack with the same
-    password. Default emission is ONE line per profile (the mnemonic
-    record when present); all_records=True emits every record."""
+    password. LevelDB also keeps OLD VERSIONS of a record after a
+    password change (stale salt, uncrackable with the current
+    password). Default emission is ONE line per profile: the NEWEST
+    vault record (leveldb_payloads iterates .ldb/.sst first, then .log
+    files in ascending order — i.e. roughly oldest to newest — so the
+    highest ordinal is the latest write); all_records=True emits every
+    record."""
     entries = []
     seen = set()
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
+        ordinal = 0
         for key, value in leveldb_payloads(tmp):
             if not isinstance(value, (bytes, bytearray)):
                 continue
+            ordinal += 1
             if key and b"mnemonic__" in key:
                 cat = 0
             elif key and b"imported__" in key:
@@ -162,20 +169,23 @@ def scan_dir(db_dir, all_records=False):
                 if h and h not in seen:
                     seen.add(h)
                     entries.append({"hash": h, "mode": MODE_SLUSH,
-                                    "where": "idb-keyval vault", "cat": cat})
+                                    "where": "idb-keyval vault", "cat": cat,
+                                    "ord": ordinal})
 
     note = None
     if not all_records and len(entries) > 1:
-        entries.sort(key=lambda e: (e["cat"], e["hash"]))
+        entries.sort(key=lambda e: (-e["ord"], e["cat"], e["hash"]))
         kept = entries[0]
         kind = {0: "mnemonic", 1: "imported-account",
-                2: "first found"}[kept["cat"]]
-        note = ("kept one %s record (every per-secret record shares the "
-                "same vault password, so one verifier is enough); %d "
-                "record(s) skipped — rerun with --all-records to emit "
-                "them all" % (kind, len(entries) - 1))
+                2: "vault"}[kept["cat"]]
+        note = ("kept the newest %s record (every per-secret record "
+                "shares the same vault password, so one verifier is "
+                "enough — and older record versions can carry a stale "
+                "password); %d record(s) skipped — rerun with "
+                "--all-records to emit them all"
+                % (kind, len(entries) - 1))
         entries = entries[:1]
-    entries = [{k: v for k, v in e.items() if k != "cat"}
+    entries = [{k: v for k, v in e.items() if k in ("hash", "mode", "where")}
                for e in entries]
     if not entries:
         note = ("%s: no Slush vault records found (the wallet may "
@@ -1006,27 +1016,43 @@ def self_test():
     assert res["note"] is None and len(res["hashes"]) == 1, res
     assert res["hashes"][0]["hash"] == ST_E2_LINE, res
 
-    # --- 4b. one line per profile by default (mnemonic preferred over
-    # imported accounts); --all-records emits every per-secret record
+    # --- 4b. one line per profile by default: the NEWEST record wins
+    # (stale pre-password-change versions must not be emitted);
+    # --all-records emits every per-secret record
+    syn_data = base64.b64encode(bytes(range(48))).decode()
+    syn_iv = base64.b64encode(bytes(range(16))).decode()
+    syn_salt = base64.b64encode(bytes(range(32))).decode()
+    syn_salt2 = base64.b64encode(bytes(range(31, -1, -1))).decode()
+    syn2_line = format_hash(900000, syn_salt2, syn_iv,
+                            base64.b64encode(bytes(range(16))).decode())
     with tempfile.TemporaryDirectory() as td:
         db = os.path.join(td, "db")
         os.mkdir(db)
-        syn_data = base64.b64encode(bytes(range(48))).decode()
-        syn_iv = base64.b64encode(bytes(range(16))).decode()
-        syn_salt = base64.b64encode(bytes(range(32))).decode()
-        syn_salt2 = base64.b64encode(bytes(range(31, -1, -1))).decode()
+        # mnemonic written FIRST (old version), two imported after it:
+        # the newest (imported__uuid-3) must be kept, not the mnemonic
         _write_log(os.path.join(db, "000003.log"), [
+            (b"idb-key:mnemonic__uuid-1", v8ish),
             (b"idb-key:imported__uuid-2",
              _vault_record(syn_data, syn_iv, syn_salt, True)),
-            (b"idb-key:mnemonic__uuid-1", v8ish),
             (b"idb-key:imported__uuid-3",
              _vault_record(syn_data, syn_iv, syn_salt2, True)),
         ])
         res = scan_dir(db)
-        assert [h["hash"] for h in res["hashes"]] == [ST_E2_LINE], res
+        assert [h["hash"] for h in res["hashes"]] == [syn2_line], res
         assert res["note"] and "skipped" in res["note"], res
         res_all = scan_dir(db, all_records=True)
         assert len(res_all["hashes"]) == 3, res_all
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        # mnemonic written LAST: it is the newest and must be kept
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"idb-key:imported__uuid-2",
+             _vault_record(syn_data, syn_iv, syn_salt, True)),
+            (b"idb-key:mnemonic__uuid-1", v8ish),
+        ])
+        res = scan_dir(db)
+        assert [h["hash"] for h in res["hashes"]] == [ST_E2_LINE], res
 
     # --- 5. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:

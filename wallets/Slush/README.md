@@ -15,7 +15,7 @@ passworder JSON-stringifies its input, so the plaintext always starts with the 1
 ## What it does
 
 - Finds Slush storage automatically (`chrome-extension_opcgpfmipidbgpenhmajoajpbobppdil_0.indexeddb.leveldb` under `IndexedDB/`) — works with any Chromium-based browser (Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc.).
-- Emits **one hash line per profile**, labeled `[Mode] 90046`. Slush encrypts every per-secret record (the mnemonic and each imported account) under the same vault password with its own salt, so a single verifier is enough — the mnemonic record is preferred; `--all-records` emits every record if you ever need them.
+- Emits **one hash line per profile**, labeled `[Mode] 90046`. Slush encrypts every per-secret record (the mnemonic and each imported account) under the same vault password with its own salt, so a single verifier is enough — the extractor keeps the **newest** record (older record versions can still carry a stale pre-change password); `--all-records` emits every record if you ever need them.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 
