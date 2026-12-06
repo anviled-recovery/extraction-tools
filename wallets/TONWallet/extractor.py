@@ -223,28 +223,35 @@ def copy_to_temp(src_dir, dst):
     return failures
 
 
-def _emit(entries, seen, h, mode, where):
-    if h in seen:
-        return
-    seen.add(h)
-    entries.append({"hash": h, "mode": mode, "where": where})
 
-
-def scan_dir(db_dir):
+def scan_dir(db_dir, all_records=False):
     """Scan a MyTonWallet extension LevelDB directory (era A/B records),
-    plus the profile's IndexedDB enclave store (era C) next to it."""
-    blobs = []
-    verifier_salts = []
-    verifiers = []
+    plus the profile's IndexedDB enclave store (era C) next to it.
+
+    One profile can hold many verifier candidates: several accounts in
+    one `accounts` record, and STALE VERSIONS of that record left in
+    LevelDB after a passcode change (old salts never crack with the
+    current passcode — seen live 2026-12-06). Default emission is ONE
+    line per profile: the current era (C > B > A) and within it the
+    newest record version (leveldb_payloads iterates .ldb/.sst first,
+    then .log files ascending, so the highest ordinal is the latest
+    write); all_records=True emits every candidate."""
+    blobs = []           # (ordinal, era, salt_hex, iv_hex, blob)
+    verifier_salts = []  # (ordinal, salt)
+    verifiers = []       # (ordinal, verifier_hex)
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
+        ordinal = 0
         for key, value in leveldb_payloads(tmp):
             if not isinstance(key, bytes):
                 continue
+            ordinal += 1
             name = key.split(b"\x00\x01")[-1]
             if name == b"accounts":
-                blobs.extend(parse_accounts_record(value))
+                for era, salt_hex, iv_hex, blob in parse_accounts_record(
+                        value):
+                    blobs.append((ordinal, era, salt_hex, iv_hex, blob))
     # era C: the profile's IndexedDB LevelDB
     idb_dir = os.path.join(os.path.dirname(os.path.dirname(db_dir)),
                            "IndexedDB")
@@ -259,35 +266,53 @@ def scan_dir(db_dir):
             with tempfile.TemporaryDirectory() as tmp:
                 failures += ["IndexedDB/" + f
                              for f in copy_to_temp(child, tmp)]
+                ordinal = 0
                 for key, value in leveldb_payloads(tmp):
                     rec = parse_enclave_payloads(key, value)
                     if rec is None:
                         continue
+                    ordinal += 1
                     kind, salt, ver = rec
                     if kind == "salt":
-                        verifier_salts.append(salt)
+                        verifier_salts.append((ordinal, salt))
                     else:
-                        verifiers.append(ver)
-    entries = []
-    seen = set()
-    warns = []
-    for era, salt_hex, iv_hex, blob in blobs:
+                        verifiers.append((ordinal, ver))
+    cands = []  # (era rank c<b<a, ordinal, hash, where)
+    for o, era, salt_hex, iv_hex, blob in blobs:
         blob = blob[:MAX_BLOB]
         if era == "b":
-            h = format_hash_b(salt_hex, iv_hex, blob)
-            _emit(entries, seen, h, MODE, "mnemonicEncrypted (era b)")
+            cands.append((1, o, format_hash_b(salt_hex, iv_hex, blob),
+                          "mnemonicEncrypted (era b)"))
         else:
-            h = format_hash_a(iv_hex, blob)
-            _emit(entries, seen, h, MODE, "mnemonicEncrypted (era a)")
-    for salt in verifier_salts:
-        for ver in verifiers:
-            _emit(entries, seen, format_hash_c(salt, ver), MODE,
-                  "PasscodeAuth verifier (era c)")
+            cands.append((2, o, format_hash_a(iv_hex, blob),
+                          "mnemonicEncrypted (era a)"))
+    for so, salt in verifier_salts:
+        for vo, ver in verifiers:
+            cands.append((0, max(so, vo), format_hash_c(salt, ver),
+                          "PasscodeAuth verifier (era c)"))
+    best = {}
+    for rank, o, h, where in cands:
+        cur = best.get(h)
+        if cur is None or (rank, -o) < (cur[0], -cur[1]):
+            best[h] = (rank, o, where)
+    cands = sorted(((r, o, h, w) for h, (r, o, w) in best.items()),
+                   key=lambda c: (c[0], -c[1], c[2]))
+    skipped = 0
+    if not all_records and len(cands) > 1:
+        skipped = len(cands) - 1
+        cands = cands[:1]
+    entries = [{"hash": h, "mode": MODE, "where": w}
+               for _r, _o, h, w in cands]
+    warns = []
     if verifier_salts and not verifiers:
         warns.append("verifierSalt found but no PasscodeAuth:verifier")
     if verifiers and not verifier_salts:
         warns.append("PasscodeAuth:verifier found but no verifierSalt")
     note = None
+    if skipped:
+        note = ("kept one verifier (current era, newest record version — "
+                "older versions can carry a stale passcode); %d skipped "
+                "— rerun with --all-records to emit them all" % skipped)
     if not entries:
         note = ("%s: no MyTonWallet vault records found (the wallet may "
                 "be empty or never set up)" % db_dir)
@@ -793,10 +818,12 @@ def _firefox_entries(key, obj, profile):
     return out
 
 
-def scan_firefox(profile):
+def scan_firefox(profile, all_records=False):
     """Firefox profile -> entries from its extension IndexedDB storage.
     Covers the `accounts` record (eras A/B); the era C enclave records are
-    not chrome.storage.local and are Chromium-only."""
+    not chrome.storage.local and are Chromium-only. Firefox sqlite keeps
+    only the current record version, but one record can still hold
+    several accounts — default emission is one line per profile."""
     entries = []
     seen = set()
     matched = False
@@ -810,6 +837,12 @@ def scan_firefox(profile):
             seen.add(e["hash"])
             entries.append(e)
     note = None
+    if not all_records and len(entries) > 1:
+        entries.sort(key=lambda e: e["hash"])
+        note = ("kept one account verifier (all accounts share the same "
+                "passcode); %d skipped — rerun with --all-records to "
+                "emit them all" % (len(entries) - 1))
+        entries = entries[:1]
     if matched and not entries:
         note = ("%s: MyTonWallet records found but no encrypted mnemonic "
                 "(the wallet may be empty or never set up)" % profile)
@@ -1412,8 +1445,32 @@ def self_test():
              b"\x01" + ST_C_VERIFIER.encode()),
         ])
         res = scan_dir(les)
-    hashes = sorted(e["hash"] for e in res["hashes"])
-    assert hashes == sorted([ST_LINE_A, ST_LINE_B, ST_LINE_C]), res
+        res_all = scan_dir(les, all_records=True)
+    # default: ONE line per profile — the current era (C) wins
+    assert [e["hash"] for e in res["hashes"]] == [ST_LINE_C], res
+    assert res["note"] and "skipped" in res["note"], res
+    hashes = sorted(e["hash"] for e in res_all["hashes"])
+    assert hashes == sorted([ST_LINE_A, ST_LINE_B, ST_LINE_C]), res_all
+
+    # --- 5c. stale record versions: the newest `accounts` version wins,
+    #         the pre-passcode-change version must NOT be emitted
+    accounts_old = json.dumps({"0-ton-mainnet": {
+        "mnemonicEncrypted": ST_B_FIELD}})
+    accounts_new = json.dumps({"0-ton-mainnet": {
+        "mnemonicEncrypted": ST_BR_FIELD}})
+    with tempfile.TemporaryDirectory() as td:
+        les = os.path.join(td, "Default", LES_NAME,
+                           "fldfpgipfncgndfolcbkdeeknbbbnhcc")
+        os.makedirs(les)
+        _write_log(os.path.join(les, "000003.log"), [
+            (_key(b"accounts"), b"\x01" + accounts_old.encode()),
+            (_key(b"accounts"), b"\x01" + accounts_new.encode()),
+        ])
+        res = scan_dir(les)
+        assert [e["hash"] for e in res["hashes"]] == [ST_LINE_BR], res
+        res_all = scan_dir(les, all_records=True)
+        assert sorted(e["hash"] for e in res_all["hashes"]) == \
+            sorted([ST_LINE_B, ST_LINE_BR]), res_all
 
     # --- 5b. Firefox path: synthetic IndexedDB sqlite -> the same
     #         GPU-verified era A/B lines
@@ -1472,6 +1529,10 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
+    parser.add_argument("--all-records", action="store_true",
+                        help="emit every verifier candidate (all "
+                             "accounts, all record versions) instead of "
+                             "one line per profile")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
@@ -1532,8 +1593,10 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_firefox(t["path"]) if t.get("firefox") \
-                else scan_dir(t["path"])
+            result = scan_firefox(t["path"],
+                                  all_records=args.all_records) \
+                if t.get("firefox") \
+                else scan_dir(t["path"], all_records=args.all_records)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
