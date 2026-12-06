@@ -21,7 +21,7 @@ The extractor scans the extension's `Local Extension Settings` LevelDB (eras A/B
 ## What it does
 
 - Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
-- Finds MyTonWallet/Gram Wallet storage automatically: the extension under `Local Extension Settings` in Chromium profiles, and the extension's IndexedDB inside each Firefox profile.
+- Finds MyTonWallet/Gram Wallet storage automatically: the extension under `Local Extension Settings` in Chromium profiles, the extension's IndexedDB inside each Firefox profile, and the **My Wallet desktop app** (Electron, `%APPDATA%\MyTonWallet` — every IndexedDB origin folder is scanned).
 - Reads the `accounts` record (eras A/B) and the enclave IndexedDB records (era C, Chromium profiles), emitting **one hash line per profile**, labeled `[Mode] 90040`. All accounts share one passcode, and older record versions can still carry a stale pre-change passcode — so the extractor keeps the current era's newest record; `--all-records` emits every candidate if you ever need them.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folders first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.

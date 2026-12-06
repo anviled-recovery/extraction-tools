@@ -30,6 +30,15 @@ word shape). No seed material ever leaves the machine.
 
 Firefox is supported too (eras A/B): there chrome.storage.local lives in
 the extension's IndexedDB (sqlite) inside the Firefox profile.
+
+The Electron desktop app ("My Wallet", the 2026 rebrand of MyTonWallet)
+stores the same records in %APPDATA%\MyTonWallet\IndexedDB\
+*.indexeddb.leveldb (userData is keyed by the PACKAGED name MyTonWallet,
+not the visible rebrand) — every origin folder is scanned, because the
+app's origin migration does not move the enclave DB. Era C verifier
+records carrying a "<rounds>:" prefix other than 100000 (e.g. 600000)
+are skipped honestly: mode 90040 cracks 100000 only, and a silently
+uncrackable line is worse than none.
 """
 
 import argparse
@@ -53,6 +62,7 @@ EXTENSION_IDS = {
     "nphplpgoakhhjchkkhmiggakijnkhfnd": "Gram Wallet",
 }
 LES_NAME = "Local Extension Settings"
+IDB_DIR_NAME = "IndexedDB"
 DEFAULT_ROUNDS = 100000
 MAX_BLOB = 32
 MAX_DEPTH = 6
@@ -182,16 +192,23 @@ def parse_accounts_record(value):
     return out
 
 
+_VERIFIER_RE = re.compile(rb"(?:(\d{5,7}):)?([0-9a-fA-F]{64})")
+
+
 def parse_enclave_payloads(key, value):
-    """IndexedDB enclave records -> ("verifier", salt_bytes, verifier_hex)
-    or ("salt", salt_bytes, None) matching by key suffix."""
+    """IndexedDB enclave records -> ("salt", salt_bytes, None) or
+    ("verifier", verifier_hex, rounds). The verifier record is bare
+    64-hex for 100000 iterations, or "<rounds>:<64hex>" (the desktop
+    app can write 600000) — rounds travel with the record so callers
+    never silently emit a line the module cannot crack."""
     if not isinstance(key, bytes) or not isinstance(value, (bytes, bytearray)):
         return None
     value = bytes(value)
     if key.endswith(b"PasscodeAuth:verifier"):
-        m = HEX64_RE.search(value)
+        m = _VERIFIER_RE.search(value)
         if m:
-            return ("verifier", None, m.group(0).decode().lower())
+            rounds = int(m.group(1)) if m.group(1) else 100000
+            return ("verifier", m.group(2).decode().lower(), rounds)
     if key.endswith(b"PasscodeAuth:verifierSalt"):
         m = B64_24_RE.search(value)
         if m:
@@ -202,6 +219,105 @@ def parse_enclave_payloads(key, value):
             if len(salt) == 16:
                 return ("salt", salt, None)
     return None
+
+
+def _json_embedded(value):
+    """First decodable JSON object text inside a structured-clone value
+    (desktop keyval-store records wrap JSON in serialization bytes)."""
+    dec = json.JSONDecoder()
+    start = 0
+    while True:
+        i = value.find(b"{", start)
+        if i < 0:
+            return None
+        start = i + 1
+        try:
+            obj, _end = dec.raw_decode(value[i:].decode("utf-8", "strict"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+_ERA_B_RE = re.compile(
+    rb"[0-9a-fA-F]{32}:[0-9a-fA-F]{24}:[A-Za-z0-9+/]{16,400}={0,2}")
+_ERA_A_RE = re.compile(rb"[0-9a-fA-F]{24}[A-Za-z0-9+/]{20,400}={0,2}")
+
+
+def _desktop_keyval_blobs(key, value):
+    """Desktop keyval-store record (IndexedDB structured-clone) -> parsed
+    mnemonicEncrypted tuples (eras A/B). Strings live verbatim inside
+    the serialized value; `accounts` may be an embedded JSON object."""
+    if not isinstance(value, (bytes, bytearray)):
+        return []
+    value = bytes(value)
+    out = []
+    obj = _json_embedded(value)
+    if obj is not None:
+        for item in obj.values():
+            if isinstance(item, dict):
+                parsed = parse_mnemonic_encrypted(
+                    item.get("mnemonicEncrypted"))
+            elif isinstance(item, str):
+                parsed = parse_mnemonic_encrypted(item)
+            else:
+                continue
+            if parsed is not None:
+                out.append(parsed)
+    for m in _ERA_B_RE.finditer(value):
+        parsed = parse_mnemonic_encrypted(
+            m.group(0).decode("ascii", "replace"))
+        if parsed is not None:
+            out.append(parsed)
+    if isinstance(key, bytes) and b"mnemonicencrypted" in key.lower():
+        for m in _ERA_A_RE.finditer(value):
+            if b":" in m.group(0):
+                continue
+            parsed = parse_mnemonic_encrypted(
+                m.group(0).decode("ascii", "replace"))
+            if parsed is not None:
+                out.append(parsed)
+    return out
+
+
+def _build_cands(blobs, verifier_salts, verifiers):
+    """(ordinal, era, ...) tuples -> ranked (era c<b<a, ordinal, hash,
+    where) candidate list."""
+    cands = []
+    for o, era, salt_hex, iv_hex, blob in blobs:
+        blob = blob[:MAX_BLOB]
+        if era == "b":
+            cands.append((1, o, format_hash_b(salt_hex, iv_hex, blob),
+                          "mnemonicEncrypted (era b)"))
+        else:
+            cands.append((2, o, format_hash_a(iv_hex, blob),
+                          "mnemonicEncrypted (era a)"))
+    for so, salt in verifier_salts:
+        for vo, ver in verifiers:
+            cands.append((0, max(so, vo), format_hash_c(salt, ver),
+                          "PasscodeAuth verifier (era c)"))
+    return cands
+
+
+def _rank_select(cands, all_records):
+    """Candidates -> (entries, skipped): dedupe by hash (best era rank /
+    ordinal wins), sort current-era-first then newest, keep one line
+    unless all_records."""
+    best = {}
+    for rank, o, h, where in cands:
+        cur = best.get(h)
+        if cur is None or (rank, -o) < (cur[0], -cur[1]):
+            best[h] = (rank, o, where)
+    cands = sorted(((r, o, h, w) for h, (r, o, w) in best.items()),
+                   key=lambda c: (c[0], -c[1], c[2]))
+    skipped = 0
+    if not all_records and len(cands) > 1:
+        skipped = len(cands) - 1
+        cands = cands[:1]
+    entries = [{"hash": h, "mode": MODE, "where": w}
+               for _r, _o, h, w in cands]
+    return entries, skipped
 
 
 def copy_to_temp(src_dir, dst):
@@ -239,6 +355,7 @@ def scan_dir(db_dir, all_records=False):
     blobs = []           # (ordinal, era, salt_hex, iv_hex, blob)
     verifier_salts = []  # (ordinal, salt)
     verifiers = []       # (ordinal, verifier_hex)
+    unsupported = set()
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
@@ -272,39 +389,21 @@ def scan_dir(db_dir, all_records=False):
                     if rec is None:
                         continue
                     ordinal += 1
-                    kind, salt, ver = rec
+                    kind, first, second = rec
                     if kind == "salt":
-                        verifier_salts.append((ordinal, salt))
+                        verifier_salts.append((ordinal, first))
+                    elif second != DEFAULT_ROUNDS:
+                        unsupported.add(second)
                     else:
-                        verifiers.append((ordinal, ver))
-    cands = []  # (era rank c<b<a, ordinal, hash, where)
-    for o, era, salt_hex, iv_hex, blob in blobs:
-        blob = blob[:MAX_BLOB]
-        if era == "b":
-            cands.append((1, o, format_hash_b(salt_hex, iv_hex, blob),
-                          "mnemonicEncrypted (era b)"))
-        else:
-            cands.append((2, o, format_hash_a(iv_hex, blob),
-                          "mnemonicEncrypted (era a)"))
-    for so, salt in verifier_salts:
-        for vo, ver in verifiers:
-            cands.append((0, max(so, vo), format_hash_c(salt, ver),
-                          "PasscodeAuth verifier (era c)"))
-    best = {}
-    for rank, o, h, where in cands:
-        cur = best.get(h)
-        if cur is None or (rank, -o) < (cur[0], -cur[1]):
-            best[h] = (rank, o, where)
-    cands = sorted(((r, o, h, w) for h, (r, o, w) in best.items()),
-                   key=lambda c: (c[0], -c[1], c[2]))
-    skipped = 0
-    if not all_records and len(cands) > 1:
-        skipped = len(cands) - 1
-        cands = cands[:1]
-    entries = [{"hash": h, "mode": MODE, "where": w}
-               for _r, _o, h, w in cands]
+                        verifiers.append((ordinal, first))
+    entries, skipped = _rank_select(
+        _build_cands(blobs, verifier_salts, verifiers), all_records)
     warns = []
-    if verifier_salts and not verifiers:
+    for rounds in sorted(unsupported):
+        warns.append("PasscodeAuth verifier uses %d PBKDF2 iterations "
+                     "(mode %d supports %d) — skipped, contact us"
+                     % (rounds, MODE, DEFAULT_ROUNDS))
+    if verifier_salts and not verifiers and not unsupported:
         warns.append("verifierSalt found but no PasscodeAuth:verifier")
     if verifiers and not verifier_salts:
         warns.append("PasscodeAuth:verifier found but no verifierSalt")
@@ -322,6 +421,80 @@ def scan_dir(db_dir, all_records=False):
     if failures:
         warn = ("%s: could not copy %s — close the browser and run again"
                 % (db_dir, ", ".join(failures)))
+        note = "%s; %s" % (note, warn) if note else warn
+    return {"hashes": entries, "note": note}
+
+
+def scan_desktop_idb(app_root, all_records=False):
+    """My Wallet (MyTonWallet) Electron desktop app -> hash lines.
+
+    userData lives at %APPDATA%\\MyTonWallet (the packaged app name —
+    the "My Wallet" rebrand never reaches disk; verified in the
+    official repo's electron-builder config, v26.11.13). The enclave
+    IndexedDB (era C) and the legacy keyval-store records (eras A/B)
+    live under IndexedDB\\*.indexeddb.leveldb — EVERY origin folder is
+    scanned, because the app's origin migration does not move the
+    enclave DB (https_web.mywallet.io / file__ / https_mytonwallet.app
+    / https_beta.mywallet.io)."""
+    blobs = []           # (ordinal, era, salt_hex, iv_hex, blob)
+    verifier_salts = []  # (ordinal, salt)
+    verifiers = []       # (ordinal, verifier_hex)
+    unsupported = set()
+    failures = []
+    idb_root = os.path.join(app_root, IDB_DIR_NAME)
+    children = []
+    if os.path.isdir(idb_root):
+        try:
+            children = sorted(
+                os.path.join(idb_root, d) for d in os.listdir(idb_root)
+                if d.endswith(".indexeddb.leveldb")
+                and os.path.isdir(os.path.join(idb_root, d)))
+        except OSError:
+            children = []
+    for child in children:
+        with tempfile.TemporaryDirectory() as tmp:
+            failures += ["IndexedDB/" + f for f in copy_to_temp(child, tmp)]
+            ordinal = 0
+            for key, value in leveldb_payloads(tmp):
+                if not isinstance(key, bytes):
+                    continue
+                ordinal += 1
+                rec = parse_enclave_payloads(key, value)
+                if rec is not None:
+                    kind, first, second = rec
+                    if kind == "salt":
+                        verifier_salts.append((ordinal, first))
+                    elif second != DEFAULT_ROUNDS:
+                        unsupported.add(second)
+                    else:
+                        verifiers.append((ordinal, first))
+                low = key.lower()
+                if b"accounts" in low or b"mnemonicencrypted" in low:
+                    for era, salt_hex, iv_hex, blob in \
+                            _desktop_keyval_blobs(key, value):
+                        blobs.append((ordinal, era, salt_hex, iv_hex,
+                                      blob))
+    entries, skipped = _rank_select(
+        _build_cands(blobs, verifier_salts, verifiers), all_records)
+    note = None
+    if skipped:
+        note = ("kept one verifier (current era, newest record version); "
+                "%d skipped — rerun with --all-records to emit them all"
+                % skipped)
+    if not entries:
+        note = ("%s: no My Wallet vault records found (the wallet may "
+                "be empty, or the passcode was never set)" % app_root)
+    warns = []
+    for rounds in sorted(unsupported):
+        warns.append("PasscodeAuth verifier uses %d PBKDF2 iterations "
+                     "(mode %d supports %d) — skipped, contact us"
+                     % (rounds, MODE, DEFAULT_ROUNDS))
+    if warns:
+        w = "%s: %s" % (app_root, "; ".join(warns))
+        note = "%s; %s" % (note, w) if note else w
+    if failures:
+        warn = ("%s: could not copy %s — close the app and run again"
+                % (app_root, ", ".join(failures)))
         note = "%s; %s" % (note, warn) if note else warn
     return {"hashes": entries, "note": note}
 
@@ -360,11 +533,20 @@ def browser_label_for(les_path):
     return parts[-2] if len(parts) >= 2 else les_path
 
 
-def find_stores():
-    """-> [{'path', 'where'}] extension LevelDB directories (both ids)."""
+def find_stores(roots=None):
+    """-> [{'path', 'where'}] extension LevelDB directories (both ids),
+    plus the My Wallet desktop app's Electron data root."""
     found = []
     seen = set()
-    for root in scan_roots():
+    for root in roots or scan_roots():
+        # desktop Electron app: userData <root>/MyTonWallet (the packaged
+        # app name — the visible "My Wallet" rebrand never reaches disk)
+        desk = os.path.join(root, "MyTonWallet")
+        if os.path.isdir(os.path.join(desk, IDB_DIR_NAME)) \
+                and desk not in seen:
+            seen.add(desk)
+            found.append({"path": desk, "where": "My Wallet desktop app",
+                          "desktop": True})
         stack = [(root, 0)]
         while stack:
             path, depth = stack.pop()
@@ -1422,7 +1604,13 @@ def self_test():
     assert parse_enclave_payloads(b"xxPasscodeAuth:verifierSalt",
                                   b"\x01" + ST_C_SALT.encode()) == ("salt", c_salt, None)
     assert parse_enclave_payloads(b"xxPasscodeAuth:verifier",
-                                  b"\x01" + ST_C_VERIFIER.encode()) == ("verifier", None, ST_C_VERIFIER)
+                                  b"\x01" + ST_C_VERIFIER.encode()) == ("verifier", ST_C_VERIFIER, 100000)
+    # the "<rounds>:" prefix form (desktop can write 600000): parsed, and
+    # the scan must skip it honestly instead of emitting a bad line
+    assert parse_enclave_payloads(
+        b"xxPasscodeAuth:verifier",
+        b'\x01"600000:' + ST_C_VERIFIER.encode() + b'"') == (
+            "verifier", ST_C_VERIFIER, 600000)
     assert parse_enclave_payloads(b"PasscodeAuth:salt", b"\x01abc") is None
     assert parse_enclave_payloads(b"PasscodeAuth:verifier", b"\x01zz") is None
     assert parse_enclave_payloads("not-bytes", b"\x01abc") is None
@@ -1500,6 +1688,57 @@ def self_test():
         res = scan_dir(les)
     assert res["hashes"] == [] and res["note"], res
 
+    # --- 5d. desktop Electron app: enclave in one origin's IndexedDB,
+    #         legacy keyval accounts in another (enclave is NOT
+    #         origin-migrated — every origin folder must be scanned)
+    with tempfile.TemporaryDirectory() as td:
+        root = os.path.join(td, "MyTonWallet")
+        o1 = os.path.join(root, IDB_DIR_NAME,
+                          "https_web.mywallet.io_0.indexeddb.leveldb")
+        o2 = os.path.join(root, IDB_DIR_NAME,
+                          "file__0.indexeddb.leveldb")
+        os.makedirs(o1)
+        os.makedirs(o2)
+        _write_log(os.path.join(o1, "000003.log"), [
+            (b"enclavePasscodeAuth:verifierSalt",
+             b"\x01" + ST_C_SALT.encode()),
+            (b"enclavePasscodeAuth:verifier",
+             b"\x01" + ST_C_VERIFIER.encode()),
+        ])
+        _write_log(os.path.join(o2, "000003.log"), [
+            (b"keyvalaccounts",
+             b"\xff\x0f\x22" + accounts.encode()),
+        ])
+        res = scan_desktop_idb(root)
+        res_all = scan_desktop_idb(root, all_records=True)
+    assert [e["hash"] for e in res["hashes"]] == [ST_LINE_C], res
+    assert res["note"] and "skipped" in res["note"], res
+    assert sorted(e["hash"] for e in res_all["hashes"]) == \
+        sorted([ST_LINE_A, ST_LINE_B, ST_LINE_C]), res_all
+
+    # --- 5e. desktop: 600000-iteration verifier -> honest skip, no line
+    with tempfile.TemporaryDirectory() as td:
+        root = os.path.join(td, "MyTonWallet")
+        o1 = os.path.join(root, IDB_DIR_NAME,
+                          "https_web.mywallet.io_0.indexeddb.leveldb")
+        os.makedirs(o1)
+        _write_log(os.path.join(o1, "000003.log"), [
+            (b"enclavePasscodeAuth:verifierSalt",
+             b"\x01" + ST_C_SALT.encode()),
+            (b"enclavePasscodeAuth:verifier",
+             b'\x01"600000:' + ST_C_VERIFIER.encode() + b'"'),
+        ])
+        res = scan_desktop_idb(root)
+    assert res["hashes"] == [] and res["note"] \
+        and "600000" in res["note"], res
+
+    # --- 5f. discovery: the desktop Electron root is found
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "MyTonWallet", IDB_DIR_NAME))
+        hit = [s for s in find_stores(roots=[td])
+               if s["path"].endswith("MyTonWallet")]
+        assert hit and hit[0].get("desktop"), hit
+
     print("self-test OK")
 
 
@@ -1510,6 +1749,12 @@ def _targets_from_path(path):
         if os.path.isdir(os.path.join(path, "storage", "default")):
             return [{"path": path, "where": "Firefox, %s"
                      % os.path.basename(path), "firefox": True}]
+        if os.path.basename(path) == IDB_DIR_NAME:
+            return [{"path": os.path.dirname(path),
+                     "where": "My Wallet desktop app", "desktop": True}]
+        if os.path.isdir(os.path.join(path, IDB_DIR_NAME)):
+            return [{"path": path, "where": "My Wallet desktop app",
+                     "desktop": True}]
         return [{"path": path, "where": "MyTonWallet"}]
     return None
 
@@ -1593,10 +1838,14 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_firefox(t["path"],
-                                  all_records=args.all_records) \
-                if t.get("firefox") \
-                else scan_dir(t["path"], all_records=args.all_records)
+            if t.get("firefox"):
+                result = scan_firefox(t["path"],
+                                      all_records=args.all_records)
+            elif t.get("desktop"):
+                result = scan_desktop_idb(t["path"],
+                                          all_records=args.all_records)
+            else:
+                result = scan_dir(t["path"], all_records=args.all_records)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
