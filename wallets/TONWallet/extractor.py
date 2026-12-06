@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""MyTonWallet extractor — emits $tonwallet$ hashes (mode 90040).
+r"""MyTonWallet extractor — emits $tonwallet$ hashes (mode 90040).
 
 Three eras (covers MyTonWallet and the official TON Foundation "Gram
 Wallet", which is the same product):
@@ -369,13 +369,19 @@ def scan_dir(db_dir, all_records=False):
                 for era, salt_hex, iv_hex, blob in parse_accounts_record(
                         value):
                     blobs.append((ordinal, era, salt_hex, iv_hex, blob))
-    # era C: the profile's IndexedDB LevelDB
+    # era C: the EXTENSION's own IndexedDB LevelDB only (origin
+    # chrome-extension_<id>) — sweeping every origin in the profile
+    # copies and parses hundreds of MB of unrelated storage (the
+    # enclave DB lives under the extension's own origin)
     idb_dir = os.path.join(os.path.dirname(os.path.dirname(db_dir)),
                            "IndexedDB")
     if os.path.isdir(idb_dir):
+        want_idb = {"chrome-extension_%s_0.indexeddb.leveldb" % eid
+                    for eid in EXTENSION_IDS}
         try:
-            idb_children = [os.path.join(idb_dir, d) for d in os.listdir(idb_dir)
-                            if d.endswith(".indexeddb.leveldb")
+            idb_children = [os.path.join(idb_dir, d)
+                            for d in os.listdir(idb_dir)
+                            if d in want_idb
                             and os.path.isdir(os.path.join(idb_dir, d))]
         except OSError:
             idb_children = []
