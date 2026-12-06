@@ -134,12 +134,19 @@ def _json_layers(value):
         obj = json.loads(text)
     except ValueError:
         return None
-    for _ in range(2):  # unwrap a JSON-encoded JSON string
+    for _ in range(4):  # unwrap JSON-encoded JSON strings AND the modern
+        # Chrome envelope {"__json__": true, "value": ...}
+        if isinstance(obj, dict) and obj.get("__json__") is True \
+                and "value" in obj:
+            obj = obj["value"]
+            continue
         if isinstance(obj, str):
             try:
                 obj = json.loads(obj)
             except ValueError:
                 break  # a plain string value, keep it
+            continue
+        break
     return obj
 
 
@@ -1558,6 +1565,10 @@ def self_test():
                            "2-ton-testnet": {"type": "watchonly"}})
     parsed = parse_accounts_record(b"\x01" + accounts.encode())
     assert len(parsed) == 2, parsed
+    # modern Chrome envelope: {"__json__": true, "value": <json string>}
+    env = b"\x01" + json.dumps({"__json__": True,
+                                "value": accounts}).encode()
+    assert len(parse_accounts_record(env)) == 2, parse_accounts_record(env)
     assert parse_accounts_record(b"\x01not json") == []
     assert parse_accounts_record(None) == []
 
