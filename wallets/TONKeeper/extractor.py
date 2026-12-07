@@ -29,6 +29,12 @@ stock mode-1400 line when found.
 The line carries only the salt, the iv and a 32-byte ciphertext sample;
 the rest of the secret never leaves the machine.
 
+Every password-protected account carries its own encryptedSecret under
+the SAME password, so one profile can hold many verifier records — and
+a password change leaves stale record versions in LevelDB. Default
+emission is ONE line per profile: the first account of the newest
+record version (LevelDB sequence numbers); --all-records emits all.
+
 Firefox is supported too: there chrome.storage.local lives in the
 extension's IndexedDB (sqlite) inside the Firefox profile.
 """
@@ -221,22 +227,39 @@ def copy_to_temp(src_dir, dst):
     return failures
 
 
-def scan_dir(db_dir):
+def scan_dir(db_dir, all_records=False):
     """Scan a TON Keeper extension LevelDB directory for the `accounts`
     record. The folder is copied to a temporary directory first so a
-    running browser's file locks cannot break the read."""
-    blobs = []
+    running browser's file locks cannot break the read.
+
+    Every account carries its own encryptedSecret (own salt) under the
+    SAME password, and a password change leaves STALE record versions
+    in LevelDB. Default emission is ONE line per profile: the first
+    account of the NEWEST record version (LevelDB sequence numbers —
+    the only true write order); all_records=True emits every account
+    of every version."""
+    blobs = []  # (seq, account order, ver, salt_hex, iv_hex, blob)
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        for key, value in leveldb_payloads(tmp):
+        for seq, key, value in leveldb_payloads_seq(tmp):
             if not isinstance(key, bytes):
                 continue
             if key.endswith(b"\x00\x01accounts") or key == b"accounts":
-                blobs.extend(parse_accounts_record(value))
+                for order, (ver, salt_hex, iv_hex, blob) in enumerate(
+                        parse_accounts_record(value)):
+                    blobs.append((seq, order, ver, salt_hex, iv_hex,
+                                  blob))
+    skipped = 0
+    if not all_records and len(blobs) > 1:
+        newest = max(b[0] for b in blobs)
+        same = sorted((b for b in blobs if b[0] == newest),
+                      key=lambda b: b[1])
+        skipped = len(blobs) - 1
+        blobs = same[:1]
     entries = []
     seen = set()
-    for ver, salt_hex, iv_hex, blob in blobs:
+    for _s, _o, ver, salt_hex, iv_hex, blob in blobs:
         if ver == "v2":
             h = format_hash_v2(salt_hex, iv_hex, blob[:32])
         else:
@@ -247,6 +270,11 @@ def scan_dir(db_dir):
         entries.append({"hash": h, "mode": MODE,
                         "where": "TON Keeper account (%s)" % ver})
     note = None
+    if skipped:
+        note = ("kept the first account of the newest record version "
+                "(all accounts share one password, older versions can "
+                "carry a stale one); %d skipped — rerun with "
+                "--all-records to emit them all" % skipped)
     if not entries:
         note = ("%s: no TON Keeper vault records found (the wallet may be "
                 "empty or never set up)" % db_dir)
@@ -591,6 +619,59 @@ def leveldb_payloads(db_dir):
                     yield key, value
 
 
+def writebatch_items_seq(record):
+    """All (seq, key, value) triples stored by a WriteBatch log record:
+    seq = batch base sequence + entry index (deletions count too) — the
+    true global write order within one LevelDB."""
+    if len(record) < 12:
+        return
+    base = int.from_bytes(record[0:8], "little")
+    pos = 12
+    i = 0
+    try:
+        while pos < len(record):
+            rtype = record[pos]
+            pos += 1
+            klen, pos = _varint(record, pos)
+            key = bytes(record[pos:pos + klen])
+            pos += klen
+            if rtype == 1:
+                vlen, pos = _varint(record, pos)
+                yield base + i, key, bytes(record[pos:pos + vlen])
+                pos += vlen
+            elif rtype != 0:
+                break
+            i += 1
+    except (ValueError, IndexError):
+        return
+
+
+def leveldb_payloads_seq(db_dir):
+    """Every (seq, user_key, value) triple readable from a LevelDB
+    directory. The sequence number is the ONLY trustworthy "newest
+    record" signal: file-type ordering (.ldb vs .log) is not
+    chronological."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return
+    for name in sorted(names):
+        low = name.lower()
+        if low.endswith((".ldb", ".sst")):
+            for block in sstable_payloads(os.path.join(db_dir, name)):
+                for ikey, value in _entry_items(block):
+                    if len(ikey) < 8:
+                        yield 0, None, value
+                        continue
+                    tag = int.from_bytes(ikey[-8:], "little")
+                    yield tag >> 8, ikey[:-8], value
+    for name in sorted(names):
+        if name.lower().endswith(".log"):
+            for record in log_record_payloads(os.path.join(db_dir, name)):
+                for seq, key, value in writebatch_items_seq(record):
+                    yield seq, key, value
+
+
 # ---------------------------------------------------------------- firefox idb
 # Canonical Firefox chrome.storage.local reader (validated against a live
 # Firefox 145 profile): Firefox stores chrome.storage.local as an IndexedDB
@@ -785,8 +866,11 @@ def _firefox_entries(key, obj, profile):
     return out
 
 
-def scan_firefox(profile):
-    """Firefox profile -> entries from its extension IndexedDB storage."""
+def scan_firefox(profile, all_records=False):
+    """Firefox profile -> entries from its extension IndexedDB storage.
+    Firefox sqlite keeps only the current record version, but one
+    record can hold several accounts — default emission is one line
+    per profile (first account)."""
     entries = []
     seen = set()
     matched = False
@@ -800,6 +884,11 @@ def scan_firefox(profile):
             seen.add(e["hash"])
             entries.append(e)
     note = None
+    if not all_records and len(entries) > 1:
+        note = ("kept the first account (all accounts share one "
+                "password); %d skipped — rerun with --all-records to "
+                "emit them all" % (len(entries) - 1))
+        entries = entries[:1]
     if matched and not entries:
         note = ("%s: TON Keeper records found but no password-protected "
                 "account (accounts may be watch-only or hardware)" % profile)
@@ -1219,8 +1308,8 @@ def _varint_bytes(value):
 def _write_log(path, entries):
     out = bytearray()
     pos_block = 0
-    for key, value in entries:
-        batch = (bytes(8) + (1).to_bytes(4, "little")
+    for i, (key, value) in enumerate(entries):
+        batch = (i.to_bytes(8, "little") + (1).to_bytes(4, "little")
                  + b"\x01" + _varint_bytes(len(key)) + key
                  + _varint_bytes(len(value)) + value)
         if pos_block + 7 + len(batch) > LOG_BLOCK_SIZE:
@@ -1378,17 +1467,40 @@ def self_test():
             (_key(b"other"), b'\x01{"foo": 1}'),
         ])
         res = scan_dir(td)
-    assert res["note"] is None, res
-    hashes = sorted(e["hash"] for e in res["hashes"])
-    assert hashes == sorted([ST_LINE_V1, ST_LINE_V2]), res
-    assert all(e["mode"] == MODE for e in res["hashes"])
+        res_all = scan_dir(td, all_records=True)
+    # default: ONE line per profile — the first account of the newest
+    # record version (account A is the v2 one)
+    assert [e["hash"] for e in res["hashes"]] == [ST_LINE_V2], res
+    assert res["note"] and "skipped" in res["note"], res
+    hashes = sorted(e["hash"] for e in res_all["hashes"])
+    assert hashes == sorted([ST_LINE_V1, ST_LINE_V2]), res_all
+    assert all(e["mode"] == MODE for e in res_all["hashes"])
 
     # bare "accounts" key (no extension-id prefix) is picked up as well
     with tempfile.TemporaryDirectory() as td:
         _write_log(os.path.join(td, "000003.log"),
                    [(b"accounts", b"\x01" + acc_json.encode())])
         res = scan_dir(td)
-    assert len(res["hashes"]) == 2, res
+    assert len(res["hashes"]) == 1, res
+
+    # --- 5c. stale record version: a password change rewrote `accounts`
+    #         with a new salt — the newer sequence must win
+    stale_secret = (ST_V2_SECRET[:3]
+                    + ("0" if ST_V2_SECRET[3] != "0" else "1")
+                    + ST_V2_SECRET[4:])  # same length, different salt
+    acc_stale = json.dumps([{"name": "A",
+                             "auth": {"encryptedSecret": stale_secret}}])
+    acc_new = json.dumps([{"name": "A",
+                           "auth": {"encryptedSecret": ST_V2_SECRET}}])
+    with tempfile.TemporaryDirectory() as td:
+        _write_log(os.path.join(td, "000003.log"), [
+            (_key(b"accounts"), b"\x01" + acc_stale.encode()),  # seq 0
+            (_key(b"accounts"), b"\x01" + acc_new.encode()),    # seq 1
+        ])
+        res = scan_dir(td)
+        res_all = scan_dir(td, all_records=True)
+    assert [e["hash"] for e in res["hashes"]] == [ST_LINE_V2], res
+    assert len(res_all["hashes"]) == 2, res_all
 
     # no TON Keeper records at all -> no hash, note
     with tempfile.TemporaryDirectory() as td:
@@ -1464,6 +1576,9 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
+    parser.add_argument("--all-records", action="store_true",
+                        help="emit every account of every record "
+                             "version instead of one line per profile")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
@@ -1525,8 +1640,10 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_firefox(t["path"]) if t.get("firefox") \
-                else scan_dir(t["path"])
+            result = scan_firefox(t["path"],
+                                  all_records=args.all_records) \
+                if t.get("firefox") \
+                else scan_dir(t["path"], all_records=args.all_records)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:

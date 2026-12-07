@@ -23,7 +23,7 @@ The desktop app does not keep the seed under your password at all (secrets live 
 
 - Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
 - Finds TON Keeper storage automatically: the extension (`omaabbefbmiijedngplfjmnooppbclkk`) under `Local Extension Settings` in Chromium profiles, and the extension's IndexedDB inside each Firefox profile.
-- Reads the `accounts` record and emits one hash per password-protected account, labeled `[Mode] 90034` (v1 and v2 eras are both understood).
+- Reads the `accounts` record and emits **one hash line per profile** — the first password-protected account of the newest record version (all accounts share one password; older record versions can carry a stale one). Labeled `[Mode] 90034` (v1 and v2 eras are both understood). `--all-records` emits every account if you ever need them.
 - Also scans the desktop app's settings and emits the unlock-password hash, labeled `[Mode] 1400`.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
@@ -68,5 +68,6 @@ Usually not needed — for guided support sessions only:
 | --- | --- |
 | `--dir PATH` | Scan a specific storage directory, skip the menu |
 | `--all` | Extract from every detected installation without prompting |
+| `--all-records` | Emit every account of every record version instead of one line per profile |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
