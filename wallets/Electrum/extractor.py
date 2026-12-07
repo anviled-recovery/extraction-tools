@@ -227,7 +227,9 @@ def extract_from_wallet(wallet):
             if blob:
                 add(2, blob, "master_private_keys[%s]" % key)
                 break  # same password for all entries — one hash is enough
-    if isinstance(ks, dict) and ks.get("type") == "bip32":
+    # seed_version-11 keystores carry NO "type" field at all — gate on
+    # the field's presence, not on the keystore type label
+    if isinstance(ks, dict):
         blob = _b64_exact(ks.get("xprv"), 128)
         if blob:
             add(2, blob, "keystore")
@@ -235,10 +237,9 @@ def extract_from_wallet(wallet):
         sub = wallet.get("x%d/" % i)
         if not isinstance(sub, dict):
             break
-        if sub.get("type") == "bip32":
-            blob = _b64_exact(sub.get("xprv"), 128)
-            if blob:
-                add(2, blob, "keystore x%d/" % i)
+        blob = _b64_exact(sub.get("xprv"), 128)
+        if blob:
+            add(2, blob, "keystore x%d/" % i)
 
     # (c) 80-byte imported WIF blobs — 2.7+ keystore.keypairs, 1.x/2.0-2.6.4
     # accounts layout
@@ -899,6 +900,15 @@ def self_test():
     w2b = {"keystore": {"type": "bip32", "xprv": enc(xprv_blob128).decode()},
            "use_encryption": True}
     assert extract_from_wallet(w2b)[0]["hash"] == expect(2, xprv_blob128)
+
+    # seed_version 11: keystore WITHOUT any "type" field (live bug —
+    # the xprv check was gated on type=="bip32" and missed these)
+    w2sv11 = {"keystore": {"xprv": enc(xprv_blob128).decode()},
+              "seed_version": 11, "use_encryption": True}
+    assert extract_from_wallet(w2sv11)[0]["hash"] == expect(2, xprv_blob128)
+    w2sv11b = {"x1/": {"xprv": enc(xprv_blob128).decode()},
+               "seed_version": 11, "use_encryption": True}
+    assert extract_from_wallet(w2sv11b)[0]["hash"] == expect(2, xprv_blob128)
 
     w2c = {"x1/": {"type": "bip32", "xprv": enc(xprv_blob128).decode()},
            "x2/": {"type": "bip32", "xprv": enc(xprv_blob128).decode()},
