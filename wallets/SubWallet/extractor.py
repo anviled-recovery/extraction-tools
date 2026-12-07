@@ -18,6 +18,13 @@ stock hashcat mode 3200, ~500x cheaper than the per-account scrypt.
 Legacy (2022 -> 2023-04): per-account passwords, same pkcs8 records
 (extract accounts; there is no bcrypt verifier).
 
+One profile can hold many verifier records (an account per address,
+plus stale versions after a password change). Default emission is ONE
+line per profile: the newest keyring bcrypt verifier when present
+(far cheaper than the per-account scrypt and it checks the same
+password), else the newest account record (LevelDB sequence numbers);
+--all-records emits everything.
+
 Firefox is supported as well: the same chrome.storage.local records are
 read from the extension's IndexedDB (sqlite) storage in each Firefox
 profile.
@@ -184,35 +191,66 @@ def copy_to_temp(src_dir, dst):
     return failures
 
 
-def scan_dir(db_dir):
+def scan_dir(db_dir, all_records=False):
     """Scan a SubWallet extension LevelDB directory for account and
     keyring:subwallet records. The folder is copied to a temporary
-    directory first so a running browser's locks cannot break the read."""
-    found = []
+    directory first so a running browser's locks cannot break the read.
+
+    The keyring bcrypt verifier (stock mode 3200, cost 6) checks the
+    SAME password as every account's pkcs8 (scrypt N=131072) at a
+    fraction of the cost — so the default emission is ONE line per
+    profile: the newest keyring verifier when present, else the newest
+    account record (LevelDB sequence numbers — a password change
+    leaves stale versions behind). all_records=True emits everything."""
+    keyrings = []  # (seq, mode, hash, label)
+    accounts = []  # (seq, mode, hash, label)
     notes = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        for key, value in leveldb_payloads(tmp):
+        for seq, key, value in leveldb_payloads_seq(tmp):
             if not isinstance(key, bytes):
                 continue
             if b"keyring:subwallet" in key:
                 one = parse_keyring_record(value, notes)
                 if one:
-                    found.append(one)
+                    keyrings.append((seq,) + one)
             elif b"account:0x" in key:
                 one = parse_account_record(value, notes)
                 if one:
-                    found.append(one)
+                    accounts.append((seq,) + one)
+
+    skipped = 0
+    if all_records:
+        found = keyrings + accounts
+    elif keyrings:
+        keyrings.sort(key=lambda t: t[0])
+        skipped = len(keyrings) - 1 + len(accounts)
+        found = keyrings[-1:]
+    elif accounts:
+        accounts.sort(key=lambda t: t[0])
+        skipped = len(accounts) - 1
+        found = accounts[-1:]
+    else:
+        found = []
 
     entries = []
     seen = set()
-    for mode, h, label in found:
+    for _s, mode, h, label in found:
         if h in seen:
             continue
         seen.add(h)
         entries.append({"hash": h, "mode": mode, "where": label})
 
     note = None
+    if skipped and keyrings:
+        note = ("kept the newest keyring bcrypt verifier (it checks the "
+                "same password as every account, far cheaper than the "
+                "pkcs8 scrypt records); %d record(s) skipped — rerun "
+                "with --all-records to emit them all" % skipped)
+    elif skipped:
+        note = ("kept the newest account record (all accounts share one "
+                "password); %d skipped — rerun with --all-records to "
+                "emit them all" % skipped)
     if not entries:
         note = ("%s: no SubWallet account records found (the wallet may "
                 "be empty or never set up)" % db_dir)
@@ -521,6 +559,59 @@ def leveldb_payloads(db_dir):
                     yield key, value
 
 
+def writebatch_items_seq(record):
+    """All (seq, key, value) triples stored by a WriteBatch log record:
+    seq = batch base sequence + entry index (deletions count too) — the
+    true global write order within one LevelDB."""
+    if len(record) < 12:
+        return
+    base = int.from_bytes(record[0:8], "little")
+    pos = 12
+    i = 0
+    try:
+        while pos < len(record):
+            rtype = record[pos]
+            pos += 1
+            klen, pos = _varint(record, pos)
+            key = bytes(record[pos:pos + klen])
+            pos += klen
+            if rtype == 1:
+                vlen, pos = _varint(record, pos)
+                yield base + i, key, bytes(record[pos:pos + vlen])
+                pos += vlen
+            elif rtype != 0:
+                break
+            i += 1
+    except (ValueError, IndexError):
+        return
+
+
+def leveldb_payloads_seq(db_dir):
+    """Every (seq, user_key, value) triple readable from a LevelDB
+    directory. The sequence number is the ONLY trustworthy "newest
+    record" signal: file-type ordering (.ldb vs .log) is not
+    chronological."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return
+    for name in sorted(names):
+        low = name.lower()
+        if low.endswith((".ldb", ".sst")):
+            for block in sstable_payloads(os.path.join(db_dir, name)):
+                for ikey, value in _entry_items(block):
+                    if len(ikey) < 8:
+                        yield 0, None, value
+                        continue
+                    tag = int.from_bytes(ikey[-8:], "little")
+                    yield tag >> 8, ikey[:-8], value
+    for name in sorted(names):
+        if name.lower().endswith(".log"):
+            for record in log_record_payloads(os.path.join(db_dir, name)):
+                for seq, key, value in writebatch_items_seq(record):
+                    yield seq, key, value
+
+
 # ------------------------------------------------------------------ firefox
 # Canonical Firefox chrome.storage.local reader (validated 2026-11-25
 # against a live Firefox profile). Firefox stores chrome.storage.local as
@@ -717,19 +808,36 @@ def _firefox_profile_records(profile, wanted_keys):
                 yield key, data
 
 
-def scan_firefox(profile):
+def scan_firefox(profile, all_records=False):
     """Scan one Firefox profile for SubWallet chrome.storage.local records
-    (IndexedDB under storage/default/moz-extension+++*/idb/)."""
-    found = []
+    (IndexedDB under storage/default/moz-extension+++*/idb/). Same
+    one-line rule as scan_dir: the keyring bcrypt verifier wins when
+    present, else the first account."""
+    keyrings = []
+    accounts = []
     notes = []
     for key, data in _firefox_profile_records(profile, _ff_wanted):
         value = extract_json_value(data)
         if key == "keyring:subwallet":
             one = parse_keyring_record(value, notes)
+            if one:
+                keyrings.append(one)
         else:
             one = parse_account_record(value, notes)
-        if one:
-            found.append(one)
+            if one:
+                accounts.append(one)
+
+    skipped = 0
+    if all_records:
+        found = keyrings + accounts
+    elif keyrings:
+        skipped = len(keyrings) - 1 + len(accounts)
+        found = keyrings[:1]
+    elif accounts:
+        skipped = len(accounts) - 1
+        found = accounts[:1]
+    else:
+        found = []
 
     entries = []
     seen = set()
@@ -742,6 +850,14 @@ def scan_firefox(profile):
                                  % (os.path.basename(profile), label)})
 
     note = None
+    if skipped and keyrings:
+        note = ("kept the keyring bcrypt verifier (it checks the same "
+                "password as every account); %d record(s) skipped — "
+                "rerun with --all-records to emit them all" % skipped)
+    elif skipped:
+        note = ("kept the first account (all accounts share one "
+                "password); %d skipped — rerun with --all-records to "
+                "emit them all" % skipped)
     if not entries:
         note = ("%s: no SubWallet account records found (the wallet may "
                 "be empty or never set up)" % profile)
@@ -1152,8 +1268,8 @@ def _varint_bytes(value):
 def _write_log(path, entries):
     out = bytearray()
     pos_block = 0
-    for key, value in entries:
-        batch = (bytes(8) + (1).to_bytes(4, "little")
+    for i, (key, value) in enumerate(entries):
+        batch = (i.to_bytes(8, "little") + (1).to_bytes(4, "little")
                  + b"\x01" + _varint_bytes(len(key)) + key
                  + _varint_bytes(len(value)) + value)
         if pos_block + 7 + len(batch) > LOG_BLOCK_SIZE:
@@ -1350,9 +1466,46 @@ def self_test():
             (_key(b"metadata:genesis"), b"\x01" + json.dumps("junk").encode()),
         ])
         res = scan_dir(db)
-    assert res["note"] is None and len(res["hashes"]) == 2, res
-    got = sorted((e["mode"], e["hash"]) for e in res["hashes"])
-    assert got == sorted([(MODE_PKCS8, ST_LINE), (MODE_BCRYPT, ST_BCRYPT)]), res
+        res_all = scan_dir(db, all_records=True)
+    # default: ONE line — the keyring bcrypt verifier (cheapest and it
+    # checks the same password as every account)
+    assert [(e["mode"], e["hash"]) for e in res["hashes"]] == \
+        [(MODE_BCRYPT, ST_BCRYPT)], res
+    assert res["note"] and "skipped" in res["note"], res
+    got = sorted((e["mode"], e["hash"]) for e in res_all["hashes"])
+    assert got == sorted([(MODE_PKCS8, ST_LINE), (MODE_BCRYPT, ST_BCRYPT)]), res_all
+
+    # --- 4b. stale keyring versions: a password change rewrote the
+    #         verifier — the newer sequence wins
+    stale_bcrypt = ST_BCRYPT[:7] + ("p" if ST_BCRYPT[7] != "p" else "q") \
+        + ST_BCRYPT[8:]  # same length, different hash string
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (_key(b"keyring:subwallet"),
+             b"\x01" + json.dumps({"passwordHash": stale_bcrypt}).encode()),
+            (_key(b"keyring:subwallet"),
+             b"\x01" + json.dumps({"passwordHash": ST_BCRYPT}).encode()),
+        ])
+        res = scan_dir(db)
+        res_all = scan_dir(db, all_records=True)
+    assert [(e["mode"], e["hash"]) for e in res["hashes"]] == \
+        [(MODE_BCRYPT, ST_BCRYPT)], res
+    assert len(res_all["hashes"]) == 2, res_all
+
+    # --- 4c. no keyring: the newest account record is the line
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (_key(b"account:0x0084e3cf00aabbccddeeff00112233445566778899aabbccddeeff00112233"),
+             b"\x01" + json.dumps(ST_ACCOUNT_JSON).encode()),
+        ])
+        res = scan_dir(db)
+    assert [(e["mode"], e["hash"]) for e in res["hashes"]] == \
+        [(MODE_PKCS8, ST_LINE)], res
+    assert res["note"] is None, res
 
     # --- 5. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
@@ -1369,10 +1522,12 @@ def self_test():
             ("metadata:genesis", "junk"),
         ])
         res = scan_firefox(profile)
-    assert res["note"] is None and len(res["hashes"]) == 2, res
-    got = sorted((e["mode"], e["hash"]) for e in res["hashes"])
-    assert got == sorted([(MODE_PKCS8, ST_LINE), (MODE_BCRYPT, ST_BCRYPT)]), res
-    assert all(e["where"].startswith("Firefox, ") for e in res["hashes"])
+        res_all = scan_firefox(profile, all_records=True)
+    assert [(e["mode"], e["hash"]) for e in res["hashes"]] == \
+        [(MODE_BCRYPT, ST_BCRYPT)], res
+    got = sorted((e["mode"], e["hash"]) for e in res_all["hashes"])
+    assert got == sorted([(MODE_PKCS8, ST_LINE), (MODE_BCRYPT, ST_BCRYPT)]), res_all
+    assert all(e["where"].startswith("Firefox, ") for e in res_all["hashes"])
 
     print("self-test OK")
 
@@ -1400,6 +1555,10 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
+    parser.add_argument("--all-records", action="store_true",
+                        help="emit every account and every keyring "
+                             "record version instead of one line per "
+                             "profile")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
@@ -1460,9 +1619,10 @@ def main():
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
             if t.get("firefox"):
-                result = scan_firefox(t["path"])
+                result = scan_firefox(t["path"],
+                                      all_records=args.all_records)
             else:
-                result = scan_dir(t["path"])
+                result = scan_dir(t["path"], all_records=args.all_records)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:

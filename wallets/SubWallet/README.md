@@ -17,7 +17,7 @@ Since 2023-04 SubWallet uses a **master password**: all new accounts are encrypt
 
 - Works with any Chromium-based browser — Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Yandex, Whale, Arc, etc. — and with Firefox (IndexedDB storage in the Firefox profile).
 - Finds SubWallet storage automatically (`onhogfjeacnfoofkfgppdlbmlmnplgbn` under `Local Extension Settings`) in Chrome-family browsers, plus every Firefox profile that holds SubWallet records.
-- Emits the bcrypt verifier when present plus one hash per account, labeled `[Mode] 3200` or `[Mode] 90043`.
+- Emits **one hash line per profile**: the newest keyring bcrypt verifier when present (labeled `[Mode] 3200` — it checks the same master password as every account and cracks ~500x cheaper than the per-account scrypt records), otherwise the newest account record (`[Mode] 90043`). `--all-records` emits every account and every record version.
 - Interactive menu: no command-line knowledge needed. Reads storage **read-only** (copies the LevelDB folder first, so a running browser's locks do not break the read). Works fully offline and transmits nothing.
 - Windows, macOS or Linux. No third-party packages.
 
@@ -59,6 +59,7 @@ Usually not needed — for guided support sessions only:
 | --- | --- |
 | `--dir PATH` | Scan a specific storage directory, skip the menu |
 | `--all` | Extract from every detected installation without prompting |
+| `--all-records` | Emit every account and every keyring record version instead of one line per profile |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
 
