@@ -322,9 +322,15 @@ def _build_cands(blobs, verifier_salts, verifiers):
         else:
             cands.append((2, o, format_hash_a(iv_hex, blob),
                           "mnemonicEncrypted (era a)"))
-    for so, salt in verifier_salts:
-        for vo, ver in verifiers:
-            cands.append((0, max(so, vo), format_hash_c(salt, ver),
+    # setup writes salt/verifierSalt/verifier in one batch (consecutive
+    # seqs): pair each verifier with its CLOSEST-sequence verifierSalt —
+    # a salt x verifier cartesian would invent cross-version pairs that
+    # never existed and never crack (live: passcode change left two
+    # pairs in one store)
+    for vo, ver in verifiers:
+        if verifier_salts:
+            so, salt = min(verifier_salts, key=lambda s: abs(s[0] - vo))
+            cands.append((0, vo, format_hash_c(salt, ver),
                           "PasscodeAuth verifier (era c)"))
     return cands
 
@@ -378,26 +384,24 @@ def scan_dir(db_dir, all_records=False):
     LevelDB after a passcode change (old salts never crack with the
     current passcode — seen live 2026-12-06). Default emission is ONE
     line per profile: the current era (C > B > A) and within it the
-    newest record version (leveldb_payloads iterates .ldb/.sst first,
-    then .log files ascending, so the highest ordinal is the latest
-    write); all_records=True emits every candidate."""
-    blobs = []           # (ordinal, era, salt_hex, iv_hex, blob)
-    verifier_salts = []  # (ordinal, salt)
-    verifiers = []       # (ordinal, verifier_hex)
+    newest record version by LevelDB SEQUENCE NUMBER (the only true
+    write order — file-type ordering is not chronological);
+    all_records=True emits every candidate."""
+    blobs = []           # (seq, era, salt_hex, iv_hex, blob)
+    verifier_salts = []  # (seq, salt)
+    verifiers = []       # (seq, verifier_hex)
     unsupported = set()
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        ordinal = 0
-        for key, value in leveldb_payloads(tmp):
+        for seq, key, value in leveldb_payloads_seq(tmp):
             if not isinstance(key, bytes):
                 continue
-            ordinal += 1
             name = key.split(b"\x00\x01")[-1]
             if name == b"accounts":
                 for era, salt_hex, iv_hex, blob in parse_accounts_record(
                         value):
-                    blobs.append((ordinal, era, salt_hex, iv_hex, blob))
+                    blobs.append((seq, era, salt_hex, iv_hex, blob))
     # era C: the EXTENSION's own IndexedDB LevelDB only (origin
     # chrome-extension_<id>) — sweeping every origin in the profile
     # copies and parses hundreds of MB of unrelated storage (the
@@ -414,23 +418,24 @@ def scan_dir(db_dir, all_records=False):
                             and os.path.isdir(os.path.join(idb_dir, d))]
         except OSError:
             idb_children = []
-        for child in idb_children:
+        for cidx, child in enumerate(idb_children):
             with tempfile.TemporaryDirectory() as tmp:
                 failures += ["IndexedDB/" + f
                              for f in copy_to_temp(child, tmp)]
-                ordinal = 0
-                for key, value in leveldb_payloads(tmp):
+                for seq, key, value in leveldb_payloads_seq(tmp):
                     rec = parse_enclave_payloads(key, value)
                     if rec is None:
                         continue
-                    ordinal += 1
                     kind, first, second = rec
+                    # seq is per-leveldb; namespace it per origin dir so
+                    # candidates from different origins stay comparable
+                    oseq = (cidx + 1) * 10 ** 18 + seq
                     if kind == "salt":
-                        verifier_salts.append((ordinal, first))
+                        verifier_salts.append((oseq, first))
                     elif second != DEFAULT_ROUNDS:
                         unsupported.add(second)
                     else:
-                        verifiers.append((ordinal, first))
+                        verifiers.append((oseq, first))
     entries, skipped = _rank_select(
         _build_cands(blobs, verifier_salts, verifiers), all_records)
     warns = []
@@ -486,28 +491,27 @@ def scan_desktop_idb(app_root, all_records=False):
                 and os.path.isdir(os.path.join(idb_root, d)))
         except OSError:
             children = []
-    for child in children:
+    for cidx, child in enumerate(children):
         with tempfile.TemporaryDirectory() as tmp:
             failures += ["IndexedDB/" + f for f in copy_to_temp(child, tmp)]
-            ordinal = 0
-            for key, value in leveldb_payloads(tmp):
+            for seq, key, value in leveldb_payloads_seq(tmp):
                 if not isinstance(key, bytes):
                     continue
-                ordinal += 1
+                oseq = (cidx + 1) * 10 ** 18 + seq
                 rec = parse_enclave_payloads(key, value)
                 if rec is not None:
                     kind, first, second = rec
                     if kind == "salt":
-                        verifier_salts.append((ordinal, first))
+                        verifier_salts.append((oseq, first))
                     elif second != DEFAULT_ROUNDS:
                         unsupported.add(second)
                     else:
-                        verifiers.append((ordinal, first))
+                        verifiers.append((oseq, first))
                 if _key_contains(key, b"accounts") or \
                         _key_contains(key, b"mnemonicEncrypted"):
                     for era, salt_hex, iv_hex, blob in \
                             _desktop_keyval_blobs(key, value):
-                        blobs.append((ordinal, era, salt_hex, iv_hex,
+                        blobs.append((oseq, era, salt_hex, iv_hex,
                                       blob))
     entries, skipped = _rank_select(
         _build_cands(blobs, verifier_salts, verifiers), all_records)
@@ -838,6 +842,60 @@ def leveldb_payloads(db_dir):
             for record in log_record_payloads(os.path.join(db_dir, name)):
                 for key, value in writebatch_items(record):
                     yield key, value
+
+
+def writebatch_items_seq(record):
+    """All (seq, key, value) triples stored by a WriteBatch log record:
+    seq = batch base sequence + entry index (deletions count too) — the
+    true global write order within one LevelDB."""
+    if len(record) < 12:
+        return
+    base = int.from_bytes(record[0:8], "little")
+    pos = 12
+    i = 0
+    try:
+        while pos < len(record):
+            rtype = record[pos]
+            pos += 1
+            klen, pos = _varint(record, pos)
+            key = bytes(record[pos:pos + klen])
+            pos += klen
+            if rtype == 1:
+                vlen, pos = _varint(record, pos)
+                yield base + i, key, bytes(record[pos:pos + vlen])
+                pos += vlen
+            elif rtype != 0:
+                break
+            i += 1
+    except (ValueError, IndexError):
+        return
+
+
+def leveldb_payloads_seq(db_dir):
+    """Every (seq, user_key, value) triple readable from a LevelDB
+    directory. The sequence number is the ONLY trustworthy "newest
+    record" signal: file-type ordering (.ldb vs .log) is not
+    chronological (a live .log can hold newer writes than a
+    higher-numbered compacted .ldb)."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return
+    for name in sorted(names):
+        low = name.lower()
+        if low.endswith((".ldb", ".sst")):
+            for block in sstable_payloads(os.path.join(db_dir, name)):
+                for ikey, value in _entry_items(block):
+                    if len(ikey) < 8:
+                        yield 0, None, value
+                        continue
+                    tag = int.from_bytes(ikey[-8:], "little")
+                    yield tag >> 8, ikey[:-8], value
+    for name in sorted(names):
+        if name.lower().endswith(".log"):
+            for record in log_record_payloads(os.path.join(db_dir, name)):
+                for seq, key, value in writebatch_items_seq(record):
+                    yield seq, key, value
 
 
 # ---------------------------------------------------------------- firefox idb
@@ -1479,8 +1537,8 @@ def _varint_bytes(value):
 def _write_log(path, entries):
     out = bytearray()
     pos_block = 0
-    for key, value in entries:
-        batch = (bytes(8) + (1).to_bytes(4, "little")
+    for i, (key, value) in enumerate(entries):
+        batch = (i.to_bytes(8, "little") + (1).to_bytes(4, "little")
                  + b"\x01" + _varint_bytes(len(key)) + key
                  + _varint_bytes(len(value)) + value)
         if pos_block + 7 + len(batch) > LOG_BLOCK_SIZE:
@@ -1785,6 +1843,34 @@ def self_test():
         hit = [s for s in find_stores(roots=[td])
                if s["path"].endswith("MyTonWallet")]
         assert hit and hit[0].get("desktop"), hit
+
+    # --- 5g. stale enclave versions (live case 2026-12-07): a passcode
+    #         change left TWO salt+verifier pairs in one store — the
+    #         newer sequence must win, and no cross-version pairs
+    with tempfile.TemporaryDirectory() as td:
+        les = os.path.join(td, "Default", LES_NAME,
+                           "fldfpgipfncgndfolcbkdeeknbbbnhcc")
+        idb = os.path.join(td, "Default", "IndexedDB",
+                           "chrome-extension_fldfpgipfncgndfolcbkdeeknbbbnhcc"
+                           "_0.indexeddb.leveldb")
+        os.makedirs(les)
+        os.makedirs(idb)
+        _u16b = lambda s: s.encode("utf-16-be")
+        _write_log(os.path.join(idb, "000003.log"), [
+            (b"idx" + _u16b("PasscodeAuth:verifierSalt"),
+             b"\x01" + ST_C_SALT.encode()),     # old pair, seq 0
+            (b"idx" + _u16b("PasscodeAuth:verifier"),
+             b"\x01" + ST_C_VERIFIER.encode()),  # seq 1
+            (b"idx" + _u16b("PasscodeAuth:verifierSalt"),
+             b"\x01" + ST_C_SALT_R.encode()),   # new pair, seq 2
+            (b"idx" + _u16b("PasscodeAuth:verifier"),
+             b"\x01" + ST_C_VERIFIER_R.encode()),  # seq 3
+        ])
+        res = scan_dir(les)
+        res_all = scan_dir(les, all_records=True)
+    assert [e["hash"] for e in res["hashes"]] == [ST_LINE_C_R], res
+    assert sorted(e["hash"] for e in res_all["hashes"]) == \
+        sorted([ST_LINE_C, ST_LINE_C_R]), res_all  # pairs, never crosses
 
     print("self-test OK")
 
