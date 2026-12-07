@@ -202,6 +202,27 @@ def parse_accounts_record(value):
 _VERIFIER_RE = re.compile(rb"(?:(\d{5,7}):)?([0-9a-fA-F]{64})")
 
 
+def _key_endswith(key, suffix):
+    """IDB record keys may be plain bytes (UTF-8) or UTF-16 code units —
+    real Chromium IndexedDB string-key encoding is UTF-16LE (verified
+    on live profiles 2026-12-07: enclave keys are UTF-16, so an
+    ASCII-only suffix match misses every real record)."""
+    if not isinstance(key, bytes):
+        return False
+    return key.endswith(suffix) or key.endswith(
+        suffix.decode("ascii").encode("utf-16-le"))
+
+
+def _key_contains(key, needle):
+    """Substring variant of _key_endswith (both encodings, case-folded
+    on the ASCII needle)."""
+    if not isinstance(key, bytes):
+        return False
+    low = needle.decode("ascii").lower()
+    return low.encode() in key.lower() or \
+        low.encode("utf-16-le") in key.lower()
+
+
 def parse_enclave_payloads(key, value):
     """IndexedDB enclave records -> ("salt", salt_bytes, None) or
     ("verifier", verifier_hex, rounds). The verifier record is bare
@@ -211,12 +232,12 @@ def parse_enclave_payloads(key, value):
     if not isinstance(key, bytes) or not isinstance(value, (bytes, bytearray)):
         return None
     value = bytes(value)
-    if key.endswith(b"PasscodeAuth:verifier"):
+    if _key_endswith(key, b"PasscodeAuth:verifier"):
         m = _VERIFIER_RE.search(value)
         if m:
             rounds = int(m.group(1)) if m.group(1) else 100000
             return ("verifier", m.group(2).decode().lower(), rounds)
-    if key.endswith(b"PasscodeAuth:verifierSalt"):
+    if _key_endswith(key, b"PasscodeAuth:verifierSalt"):
         m = B64_24_RE.search(value)
         if m:
             try:
@@ -277,7 +298,7 @@ def _desktop_keyval_blobs(key, value):
             m.group(0).decode("ascii", "replace"))
         if parsed is not None:
             out.append(parsed)
-    if isinstance(key, bytes) and b"mnemonicencrypted" in key.lower():
+    if _key_contains(key, b"mnemonicEncrypted"):
         for m in _ERA_A_RE.finditer(value):
             if b":" in m.group(0):
                 continue
@@ -481,8 +502,8 @@ def scan_desktop_idb(app_root, all_records=False):
                         unsupported.add(second)
                     else:
                         verifiers.append((ordinal, first))
-                low = key.lower()
-                if b"accounts" in low or b"mnemonicencrypted" in low:
+                if _key_contains(key, b"accounts") or \
+                        _key_contains(key, b"mnemonicEncrypted"):
                     for era, salt_hex, iv_hex, blob in \
                             _desktop_keyval_blobs(key, value):
                         blobs.append((ordinal, era, salt_hex, iv_hex,
@@ -1622,6 +1643,13 @@ def self_test():
                                   b"\x01" + ST_C_SALT.encode()) == ("salt", c_salt, None)
     assert parse_enclave_payloads(b"xxPasscodeAuth:verifier",
                                   b"\x01" + ST_C_VERIFIER.encode()) == ("verifier", ST_C_VERIFIER, 100000)
+    # real Chromium IDB string keys are UTF-16 code units (live-profile
+    # proven 2026-12-07): the suffix match must hold in UTF-16 too
+    _u16 = lambda s: s.encode("utf-16-le")
+    assert parse_enclave_payloads(b"idx" + _u16("PasscodeAuth:verifierSalt"),
+                                  b"\x01" + ST_C_SALT.encode()) == ("salt", c_salt, None)
+    assert parse_enclave_payloads(b"idx" + _u16("PasscodeAuth:verifier"),
+                                  b"\x01" + ST_C_VERIFIER.encode()) == ("verifier", ST_C_VERIFIER, 100000)
     # the "<rounds>:" prefix form (desktop can write 600000): parsed, and
     # the scan must skip it honestly instead of emitting a bad line
     assert parse_enclave_payloads(
@@ -1644,9 +1672,9 @@ def self_test():
             (_key(b"accounts"), b"\x01" + accounts.encode()),
         ])
         _write_log(os.path.join(idb, "000003.log"), [
-            (b"idx\x00\x01PasscodeAuth:verifierSalt",
+            (b"idx" + "PasscodeAuth:verifierSalt".encode("utf-16-le"),
              b"\x01" + ST_C_SALT.encode()),
-            (b"idx\x00\x01PasscodeAuth:verifier",
+            (b"idx" + "PasscodeAuth:verifier".encode("utf-16-le"),
              b"\x01" + ST_C_VERIFIER.encode()),
         ])
         res = scan_dir(les)
