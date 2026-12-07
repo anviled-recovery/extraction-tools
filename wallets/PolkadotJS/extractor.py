@@ -126,8 +126,20 @@ def _json_layers(value):
     return obj
 
 
+# genesisHash -> (ss58 prefix, network name) for UI-form labels
+CHAIN_PREFIXES = {
+    "0x91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3":
+        (0, "Polkadot"),
+    "0xb0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe":
+        (2, "Kusama"),
+    "0xe143f23803ac50e8f6f8e62695d1ce9e78cc41b2943f5081eeacb01189e35b63":
+        (42, "Westend"),
+}
+
+
 def parse_account_record(value, notes):
-    """One 'account:<addr>' KeyringJson -> (mode, hash_line, address), None."""
+    """One 'account:<addr>' KeyringJson -> (mode, hash_line, address,
+    genesis_hash), None."""
     obj = _json_layers(value)
     if not isinstance(obj, dict):
         return None
@@ -138,6 +150,7 @@ def parse_account_record(value, notes):
     address = obj.get("address") if isinstance(obj.get("address"), str) \
         else "<unknown>"
     meta = obj.get("meta")
+    genesis = meta.get("genesisHash") if isinstance(meta, dict) else None
     if isinstance(meta, dict) and meta.get("isTesting"):
         notes.append("account %s: testing account (skipped)" % address)
         return None
@@ -174,7 +187,7 @@ def parse_account_record(value, notes):
         return (MODE_ERA_BC,
                 format_hash_era_bc(salt.hex(), n, p, r,
                                    nonce.hex(), ct16.hex()),
-                address)
+                address, genesis)
 
     # era A: no KDF, v2 JSON, 0x-hex blob = nonce(24)|tag(16)|stream
     hx = encoded[2:] if encoded.startswith("0x") else encoded
@@ -188,7 +201,8 @@ def parse_account_record(value, notes):
         return None
     nonce = blob[0:24]
     ct16 = blob[40:56]
-    return (MODE_ERA_A, format_hash_era_a(nonce.hex(), ct16.hex()), address)
+    return (MODE_ERA_A, format_hash_era_a(nonce.hex(), ct16.hex()),
+            address, genesis)
 
 
 def copy_to_temp(src_dir, dst):
@@ -229,12 +243,12 @@ def scan_dir(db_dir):
 
     entries = []
     seen = set()
-    for mode, h, address in found:
+    for mode, h, address, genesis in found:
         if h in seen:
             continue
         seen.add(h)
         entries.append({"hash": h, "mode": mode,
-                        "where": "account %s" % address})
+                        "where": _account_label(address, genesis)})
 
     note = None
     if not entries:
@@ -754,13 +768,14 @@ def scan_firefox(profile):
 
     entries = []
     seen = set()
-    for mode, h, address in found:
+    for mode, h, address, genesis in found:
         if h in seen:
             continue
         seen.add(h)
         entries.append({"hash": h, "mode": mode,
-                        "where": "Firefox, %s, account %s"
-                                 % (os.path.basename(profile), address)})
+                        "where": "Firefox, %s, %s"
+                                 % (os.path.basename(profile),
+                                    _account_label(address, genesis))})
 
     note = None
     if not entries:
@@ -1318,6 +1333,61 @@ def _ss58_encode(pub, prefix=42):
     return _b58encode(payload + chk)
 
 
+def _b58decode(s):
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    n = 0
+    for c in s:
+        n = n * 58 + alphabet.index(c)
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    pad = 0
+    for c in s:
+        if c == "1":
+            pad += 1
+        else:
+            break
+    return b"\x00" * pad + b
+
+
+def _ss58_decode(addr):
+    """SS58 address -> (prefix, pubkey) or None (checksum-verified)."""
+    try:
+        raw = _b58decode(addr)
+    except (ValueError, IndexError):
+        return None
+    if len(raw) != 35:
+        return None
+    body, chk = raw[:33], raw[33:]
+    expect = hashlib.blake2b(b"SS58PRE" + body, digest_size=64) \
+        .digest()[:2]
+    if chk != expect:
+        return None
+    return raw[0], raw[1:33]
+
+
+def _account_label(address, genesis):
+    """'account <addr>' plus the PolkadotJS-UI network form in parens
+    when the record is chain-bound (meta.genesisHash in CHAIN_PREFIXES)
+    — the UI renders the same pubkey with the chain's ss58 prefix."""
+    chain = CHAIN_PREFIXES.get(_norm_genesis(genesis))
+    if not chain:
+        return "account %s" % address
+    decoded = _ss58_decode(address) if address != "<unknown>" else None
+    if not decoded:
+        return "account %s" % address
+    prefix, name = chain
+    ui = _ss58_encode(decoded[1], prefix)
+    if ui == address:
+        return "account %s" % address
+    return "account %s (%s: %s)" % (address, name, ui)
+
+
+def _norm_genesis(genesis):
+    g = (genesis or "").lower()
+    if not g:
+        return ""
+    return g if g.startswith("0x") else "0x" + g
+
+
 # ---------------------------------------------------------------- fixtures
 # GPU-verified fixtures (modes 90043/90044): all blobs were produced by the
 # wallet's own JS code and cracked on an RTX 4090; FP sweep 20k clean.
@@ -1400,6 +1470,26 @@ def self_test():
     h_c = format_hash_era_bc(blob_c[:32].hex(), n_c, p_c, r_c,
                              blob_c[44:68].hex(), blob_c[84:100].hex())
     assert parsed_c[1] == h_c
+
+    # --- UI-form labels: chain-bound records get the network form in
+    #     parens (same pubkey, chain ss58 prefix); round-trip byte-exact
+    pub_c = bytes.fromhex(ST_C_PUB)
+    dot = _ss58_encode(pub_c, 0)
+    kus = _ss58_encode(pub_c, 2)
+    assert _ss58_decode(ST_C_ADDRESS) == (42, pub_c)
+    assert _ss58_decode(dot) == (0, pub_c)
+    assert _ss58_encode(_ss58_decode(ST_C_ADDRESS)[1], 42) == ST_C_ADDRESS
+    polk_gen = ("0x91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49"
+                "219da7a70ce90c3")
+    kus_gen = ("0xb0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93"
+               "654499ea3dafe")
+    assert _account_label(ST_C_ADDRESS, polk_gen) == \
+        "account %s (Polkadot: %s)" % (ST_C_ADDRESS, dot)
+    assert _account_label(ST_C_ADDRESS, kus_gen) == \
+        "account %s (Kusama: %s)" % (ST_C_ADDRESS, kus)
+    assert _account_label(ST_C_ADDRESS, None) == \
+        "account %s" % ST_C_ADDRESS
+    assert _account_label("<unknown>", polk_gen) == "account <unknown>"
 
     # --- 3. era A crypto chain: no KDF, zero-padded key, prefix witness
     key_a = era_a_key(ST_A_PASSWORD)
