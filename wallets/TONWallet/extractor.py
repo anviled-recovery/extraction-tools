@@ -204,13 +204,14 @@ _VERIFIER_RE = re.compile(rb"(?:(\d{5,7}):)?([0-9a-fA-F]{64})")
 
 def _key_endswith(key, suffix):
     """IDB record keys may be plain bytes (UTF-8) or UTF-16 code units —
-    real Chromium IndexedDB string-key encoding is UTF-16LE (verified
-    on live profiles 2026-12-07: enclave keys are UTF-16, so an
-    ASCII-only suffix match misses every real record)."""
+    real Chromium IndexedDB string-key encoding is 0x15 + UTF-16BE
+    (big-endian code units, for key-sort order; reproduced live in
+    headless Chrome 2026-12-07), so an ASCII-only suffix match misses
+    every real record."""
     if not isinstance(key, bytes):
         return False
     return key.endswith(suffix) or key.endswith(
-        suffix.decode("ascii").encode("utf-16-le"))
+        suffix.decode("ascii").encode("utf-16-be"))
 
 
 def _key_contains(key, needle):
@@ -220,7 +221,7 @@ def _key_contains(key, needle):
         return False
     low = needle.decode("ascii").lower()
     return low.encode() in key.lower() or \
-        low.encode("utf-16-le") in key.lower()
+        low.encode("utf-16-be") in key.lower()
 
 
 def parse_enclave_payloads(key, value):
@@ -1643,9 +1644,10 @@ def self_test():
                                   b"\x01" + ST_C_SALT.encode()) == ("salt", c_salt, None)
     assert parse_enclave_payloads(b"xxPasscodeAuth:verifier",
                                   b"\x01" + ST_C_VERIFIER.encode()) == ("verifier", ST_C_VERIFIER, 100000)
-    # real Chromium IDB string keys are UTF-16 code units (live-profile
-    # proven 2026-12-07): the suffix match must hold in UTF-16 too
-    _u16 = lambda s: s.encode("utf-16-le")
+    # real Chromium IDB string keys are 0x15 + UTF-16BE code units
+    # (reproduced in headless Chrome 2026-12-07): the suffix match must
+    # hold in UTF-16BE too
+    _u16 = lambda s: s.encode("utf-16-be")
     assert parse_enclave_payloads(b"idx" + _u16("PasscodeAuth:verifierSalt"),
                                   b"\x01" + ST_C_SALT.encode()) == ("salt", c_salt, None)
     assert parse_enclave_payloads(b"idx" + _u16("PasscodeAuth:verifier"),
@@ -1672,9 +1674,9 @@ def self_test():
             (_key(b"accounts"), b"\x01" + accounts.encode()),
         ])
         _write_log(os.path.join(idb, "000003.log"), [
-            (b"idx" + "PasscodeAuth:verifierSalt".encode("utf-16-le"),
+            (b"idx" + "PasscodeAuth:verifierSalt".encode("utf-16-be"),
              b"\x01" + ST_C_SALT.encode()),
-            (b"idx" + "PasscodeAuth:verifier".encode("utf-16-le"),
+            (b"idx" + "PasscodeAuth:verifier".encode("utf-16-be"),
              b"\x01" + ST_C_VERIFIER.encode()),
         ])
         res = scan_dir(les)
