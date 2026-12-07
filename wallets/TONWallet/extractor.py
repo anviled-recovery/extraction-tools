@@ -224,6 +224,15 @@ def _key_contains(key, needle):
         low.encode("utf-16-be") in key.lower()
 
 
+def _string_views(value):
+    """Views of a structured-clone value for text regexing: the raw
+    bytes (one-byte strings) and the two UTF-16LE-flattened phases
+    (V8 two-byte strings — current wallets sometimes serialize the
+    verifier pair as two-byte strings; an ASCII-only regex then sees
+    nothing and a stale one-byte version wins by default)."""
+    return (value, value[0::2], value[1::2])
+
+
 def parse_enclave_payloads(key, value):
     """IndexedDB enclave records -> ("salt", salt_bytes, None) or
     ("verifier", verifier_hex, rounds). The verifier record is bare
@@ -234,19 +243,21 @@ def parse_enclave_payloads(key, value):
         return None
     value = bytes(value)
     if _key_endswith(key, b"PasscodeAuth:verifier"):
-        m = _VERIFIER_RE.search(value)
-        if m:
-            rounds = int(m.group(1)) if m.group(1) else 100000
-            return ("verifier", m.group(2).decode().lower(), rounds)
+        for view in _string_views(value):
+            m = _VERIFIER_RE.search(view)
+            if m:
+                rounds = int(m.group(1)) if m.group(1) else 100000
+                return ("verifier", m.group(2).decode().lower(), rounds)
     if _key_endswith(key, b"PasscodeAuth:verifierSalt"):
-        m = B64_24_RE.search(value)
-        if m:
-            try:
-                salt = base64.b64decode(m.group(0), validate=True)
-            except ValueError:
-                return None
-            if len(salt) == 16:
-                return ("salt", salt, None)
+        for view in _string_views(value):
+            m = B64_24_RE.search(view)
+            if m:
+                try:
+                    salt = base64.b64decode(m.group(0), validate=True)
+                except ValueError:
+                    return None
+                if len(salt) == 16:
+                    return ("salt", salt, None)
     return None
 
 
@@ -1710,6 +1721,13 @@ def self_test():
                                   b"\x01" + ST_C_SALT.encode()) == ("salt", c_salt, None)
     assert parse_enclave_payloads(b"idx" + _u16("PasscodeAuth:verifier"),
                                   b"\x01" + ST_C_VERIFIER.encode()) == ("verifier", ST_C_VERIFIER, 100000)
+    # two-byte (V8 0x63, UTF-16LE) VALUES: current wallets serialize the
+    # pair this way — an ASCII-only regex sees nothing (live 2026-12-07)
+    u16v = lambda s: b"\x63" + s.encode("utf-16-le")
+    assert parse_enclave_payloads(b"idx" + _u16("PasscodeAuth:verifierSalt"),
+                                  b"\xff\x10" + u16v(ST_C_SALT)) == ("salt", c_salt, None)
+    assert parse_enclave_payloads(b"idx" + _u16("PasscodeAuth:verifier"),
+                                  b"\xff\x10" + u16v(ST_C_VERIFIER)) == ("verifier", ST_C_VERIFIER, 100000)
     # the "<rounds>:" prefix form (desktop can write 600000): parsed, and
     # the scan must skip it honestly instead of emitting a bad line
     assert parse_enclave_payloads(
