@@ -416,12 +416,19 @@ def scan_dir(db_dir, all_records=False):
     # era C: the EXTENSION's own IndexedDB LevelDB only (origin
     # chrome-extension_<id>) — sweeping every origin in the profile
     # copies and parses hundreds of MB of unrelated storage (the
-    # enclave DB lives under the extension's own origin)
+    # enclave DB lives under the extension's own origin). When the
+    # target is a specific extension's Local Extension Settings dir,
+    # restrict to THAT extension's IDB: pooling both wallet ids lets
+    # the OTHER wallet's verifier outrank this target's own (live bug
+    # 2026-12-07: scanning My Wallet emitted Gram Wallet's pair).
     idb_dir = os.path.join(os.path.dirname(os.path.dirname(db_dir)),
                            "IndexedDB")
     if os.path.isdir(idb_dir):
+        ext_id = os.path.basename(db_dir)
+        pool = [ext_id] if ext_id in EXTENSION_IDS \
+            else list(EXTENSION_IDS)
         want_idb = {"chrome-extension_%s_0.indexeddb.leveldb" % eid
-                    for eid in EXTENSION_IDS}
+                    for eid in pool}
         try:
             idb_children = [os.path.join(idb_dir, d)
                             for d in os.listdir(idb_dir)
@@ -1889,6 +1896,34 @@ def self_test():
     assert [e["hash"] for e in res["hashes"]] == [ST_LINE_C_R], res
     assert sorted(e["hash"] for e in res_all["hashes"]) == \
         sorted([ST_LINE_C, ST_LINE_C_R]), res_all  # pairs, never crosses
+
+    # --- 5h. two wallet extensions side by side: a target must never
+    #         emit the OTHER wallet's verifier (live bug 2026-12-07:
+    #         scanning My Wallet emitted Gram Wallet's pair)
+    with tempfile.TemporaryDirectory() as td:
+        _u16b = lambda s: s.encode("utf-16-be")
+        for eid, salt, ver in (
+                ("fldfpgipfncgndfolcbkdeeknbbbnhcc", ST_C_SALT, ST_C_VERIFIER),
+                ("nphplpgoakhhjchkkhmiggakijnkhfnd", ST_C_SALT_R,
+                 ST_C_VERIFIER_R)):
+            les = os.path.join(td, "Default", LES_NAME, eid)
+            idb = os.path.join(td, "Default", "IndexedDB",
+                               "chrome-extension_%s_0.indexeddb.leveldb"
+                               % eid)
+            os.makedirs(les)
+            os.makedirs(idb)
+            _write_log(os.path.join(idb, "000003.log"), [
+                (b"idx" + _u16b("PasscodeAuth:verifierSalt"),
+                 b"\x01" + salt.encode()),
+                (b"idx" + _u16b("PasscodeAuth:verifier"),
+                 b"\x01" + ver.encode()),
+            ])
+        res_a = scan_dir(os.path.join(td, "Default", LES_NAME,
+                                      "fldfpgipfncgndfolcbkdeeknbbbnhcc"))
+        res_b = scan_dir(os.path.join(td, "Default", LES_NAME,
+                                      "nphplpgoakhhjchkkhmiggakijnkhfnd"))
+    assert [e["hash"] for e in res_a["hashes"]] == [ST_LINE_C], res_a
+    assert [e["hash"] for e in res_b["hashes"]] == [ST_LINE_C_R], res_b
 
     print("self-test OK")
 
