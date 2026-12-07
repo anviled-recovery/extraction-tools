@@ -329,9 +329,31 @@ def browser_label_for(les_path):
     return parts[-2] if len(parts) >= 2 else les_path
 
 
+def _probe_ls(db_dir):
+    """Fast raw scan: does this Local Storage leveldb mention Coinbase's
+    CBStore keys? (localStorage keys are ASCII — a substring scan over
+    the raw files suffices.) Best effort: locked files yield False."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return False
+    for name in sorted(names):
+        if not name.lower().endswith((".log", ".ldb", ".sst")):
+            continue
+        try:
+            with open(os.path.join(db_dir, name), "rb") as f:
+                data = f.read(8 * 1024 * 1024)
+        except OSError:
+            continue
+        if b"CBStore.plaintext" in data:
+            return True
+    return False
+
+
 def find_stores():
     """-> [{'path', 'where'}] Chromium profile Local Storage/leveldb dirs
-    that contain Coinbase localStorage records."""
+    that actually hold Coinbase records (probed — every app has a
+    'Local Storage' dir, listing them all floods the menu)."""
     found = []
     seen = set()
     for root in scan_roots():
@@ -350,7 +372,8 @@ def find_stores():
                             continue
                         if entry.name == "leveldb" \
                                 and os.path.basename(path) == "Local Storage":
-                            if entry.path not in seen:
+                            if entry.path not in seen \
+                                    and _probe_ls(entry.path):
                                 seen.add(entry.path)
                                 found.append({
                                     "path": entry.path,
@@ -1109,6 +1132,21 @@ def self_test():
         res = scan_dir(db)
     assert res["note"] is None and len(res["hashes"]) == 1, res
     assert res["hashes"][0]["hash"] == h_mn, res
+
+    # --- 4b. discovery probe: only dirs holding CBStore records pass
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (_key(b"CBStore.plaintext:multiAccountEncryptedMnemonic"),
+             multi_latin),
+        ])
+        empty = os.path.join(td, "other")
+        os.mkdir(empty)
+        _write_log(os.path.join(empty, "000003.log"),
+                   [(b"other-app", b'\x01{"data":{"foo":1}}')])
+        assert _probe_ls(db) is True
+        assert _probe_ls(empty) is False
 
     # no coinbase records at all -> no hash, note
     with tempfile.TemporaryDirectory() as td:
