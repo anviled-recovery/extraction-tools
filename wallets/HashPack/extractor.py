@@ -221,9 +221,34 @@ def browser_label_for(les_path):
     return parts[-2] if len(parts) >= 2 else les_path
 
 
+def _probe_ls(db_dir):
+    """Fast raw scan: does this Local Storage leveldb mention the
+    HashPack extension id? (localStorage keys are ASCII, so a substring
+    scan over the raw files is enough — no full parse.) Best effort:
+    locked/unreadable files simply yield False."""
+    needle = HASHPACK_EXTENSION_ID.encode()
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return False
+    for name in sorted(names):
+        if not name.lower().endswith((".log", ".ldb", ".sst")):
+            continue
+        try:
+            with open(os.path.join(db_dir, name), "rb") as f:
+                data = f.read(8 * 1024 * 1024)
+        except OSError:
+            continue
+        if needle in data:
+            return True
+    return False
+
+
 def find_stores():
     """-> [{'path', 'where'}] browser profile 'Local Storage/leveldb'
-    directories (shared localStorage for all origins)."""
+    directories that actually hold HashPack records (probed — every app
+    on the machine has a 'Local Storage' dir, listing them all floods
+    the menu)."""
     found = []
     seen = set()
     for root in scan_roots():
@@ -237,7 +262,8 @@ def find_stores():
                     for entry in it:
                         if entry.name == LS_LEVELDB_NAME \
                                 and os.path.basename(path) == LS_PARENT_NAME:
-                            if entry.path not in seen:
+                            if entry.path not in seen \
+                                    and _probe_ls(entry.path):
                                 seen.add(entry.path)
                                 found.append({
                                     "path": entry.path,
@@ -982,6 +1008,23 @@ def self_test():
         res = scan_dir(db)
     assert res["note"] is None and len(res["hashes"]) == 1, res
     assert res["hashes"][0]["hash"] == ST_E2_LINE, res
+
+    # --- 4b. discovery probe: only dirs holding HashPack records pass
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (b"_chrome-extension://" + HASHPACK_EXTENSION_ID.encode()
+             + b"\x00\x01userData", b"\x01" + json.dumps(rec2).encode()),
+        ])
+        empty = os.path.join(td, "other")
+        os.mkdir(empty)
+        _write_log(os.path.join(empty, "000003.log"), [
+            (b"_https://example.com\x00\x01userData",
+             b"\x01" + json.dumps({"other": "site"}).encode()),
+        ])
+        assert _probe_ls(db) is True
+        assert _probe_ls(empty) is False
 
     # --- 5. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
