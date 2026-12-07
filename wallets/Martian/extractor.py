@@ -180,34 +180,52 @@ def copy_to_temp(src_dir, dst):
     return failures
 
 
-def scan_dir(db_dir):
+def scan_dir(db_dir, all_records=False):
     """Scan a Martian extension LevelDB directory for the locked record.
     The folder is copied to a temporary directory first so a running
-    browser's file locks cannot break the read."""
-    entries = []
+    browser's file locks cannot break the read.
+
+    One profile can hold several locked-vault records (multiple vaults,
+    or stale versions after a password change — all under the same
+    password). Default emission is ONE line per profile: the newest
+    record by LevelDB sequence number; all_records=True emits all."""
+    entries = []  # (seq, order, hash)
     notes = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        for key, value in leveldb_payloads(tmp):
+        for seq, key, value in leveldb_payloads_seq(tmp):
             if not isinstance(key, bytes):
                 continue
             if key.split(b"\x01")[-1] != b"locked":
                 continue
             hs = parse_locked(value, notes)
             if hs:
-                for h in hs:
-                    entries.append({"hash": h, "mode": MODE_MARTIAN,
-                                    "where": "locked vault"})
+                for order, h in enumerate(hs):
+                    entries.append((seq, order, h))
+
+    skipped = 0
+    if not all_records and len(entries) > 1:
+        newest = max(e[0] for e in entries)
+        same = sorted((e for e in entries if e[0] == newest),
+                      key=lambda e: e[1])
+        skipped = len(entries) - 1
+        entries = same[:1]
 
     seen = set()
     uniq = []
-    for e in entries:
-        if e["hash"] in seen:
+    for _s, _o, h in entries:
+        if h in seen:
             continue
-        seen.add(e["hash"])
-        uniq.append(e)
+        seen.add(h)
+        uniq.append({"hash": h, "mode": MODE_MARTIAN,
+                     "where": "locked vault"})
 
     note = None
+    if skipped:
+        note = ("kept the newest locked-vault record (all vault records "
+                "share one password, older versions can carry a stale "
+                "one); %d skipped — rerun with --all-records to emit "
+                "them all" % skipped)
     if not uniq:
         note = ("%s: no Martian locked record found (the wallet may "
                 "be empty or never set up)" % db_dir)
@@ -509,6 +527,59 @@ def leveldb_payloads(db_dir):
             for record in log_record_payloads(os.path.join(db_dir, name)):
                 for key, value in writebatch_items(record):
                     yield key, value
+
+
+def writebatch_items_seq(record):
+    """All (seq, key, value) triples stored by a WriteBatch log record:
+    seq = batch base sequence + entry index (deletions count too) — the
+    true global write order within one LevelDB."""
+    if len(record) < 12:
+        return
+    base = int.from_bytes(record[0:8], "little")
+    pos = 12
+    i = 0
+    try:
+        while pos < len(record):
+            rtype = record[pos]
+            pos += 1
+            klen, pos = _varint(record, pos)
+            key = bytes(record[pos:pos + klen])
+            pos += klen
+            if rtype == 1:
+                vlen, pos = _varint(record, pos)
+                yield base + i, key, bytes(record[pos:pos + vlen])
+                pos += vlen
+            elif rtype != 0:
+                break
+            i += 1
+    except (ValueError, IndexError):
+        return
+
+
+def leveldb_payloads_seq(db_dir):
+    """Every (seq, user_key, value) triple readable from a LevelDB
+    directory. The sequence number is the ONLY trustworthy "newest
+    record" signal: file-type ordering (.ldb vs .log) is not
+    chronological."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return
+    for name in sorted(names):
+        low = name.lower()
+        if low.endswith((".ldb", ".sst")):
+            for block in sstable_payloads(os.path.join(db_dir, name)):
+                for ikey, value in _entry_items(block):
+                    if len(ikey) < 8:
+                        yield 0, None, value
+                        continue
+                    tag = int.from_bytes(ikey[-8:], "little")
+                    yield tag >> 8, ikey[:-8], value
+    for name in sorted(names):
+        if name.lower().endswith(".log"):
+            for record in log_record_payloads(os.path.join(db_dir, name)):
+                for seq, key, value in writebatch_items_seq(record):
+                    yield seq, key, value
 
 
 # ---------------------------------------------------------------- interaction
@@ -913,8 +984,8 @@ def _varint_bytes(value):
 def _write_log(path, entries):
     out = bytearray()
     pos_block = 0
-    for key, value in entries:
-        batch = (bytes(8) + (1).to_bytes(4, "little")
+    for i, (key, value) in enumerate(entries):
+        batch = (i.to_bytes(8, "little") + (1).to_bytes(4, "little")
                  + b"\x01" + _varint_bytes(len(key)) + key
                  + _varint_bytes(len(value)) + value)
         if pos_block + 7 + len(batch) > LOG_BLOCK_SIZE:
@@ -1087,6 +1158,24 @@ def self_test():
     assert res["note"] is None and len(res["hashes"]) == 1, res
     assert res["hashes"][0]["hash"] == ST_E2_LINE, res
 
+    # --- 4b. stale locked records: newest sequence wins
+    rec_stale = dict(rec_e2, salt=b58encode(bytes([0xAA] * 16)))
+    stale_line = ST_E2_LINE.replace(ST_E2_SALT, bytes([0xAA] * 16).hex())
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "db")
+        os.mkdir(db)
+        _write_log(os.path.join(db, "000003.log"), [
+            (_key(b"locked"), b"\x01" + json.dumps(
+                {"passwordNonce": ST_E2_PREFIX, "main": rec_stale}).encode()),
+            (_key(b"locked"), b"\x01" + json.dumps(wrapped).encode()),
+        ])
+        res = scan_dir(db)
+        res_all = scan_dir(db, all_records=True)
+    assert [h["hash"] for h in res["hashes"]] == [ST_E2_LINE], res
+    assert res["note"] and "skipped" in res["note"], res
+    assert sorted(h["hash"] for h in res_all["hashes"]) == \
+        sorted([ST_E2_LINE, stale_line]), res_all
+
     # --- 5. empty directory -> note, no crash
     with tempfile.TemporaryDirectory() as td:
         res = scan_dir(td)
@@ -1118,6 +1207,9 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
+    parser.add_argument("--all-records", action="store_true",
+                        help="emit every locked-vault record version "
+                             "instead of one line per profile")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
@@ -1177,7 +1269,7 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_dir(t["path"])
+            result = scan_dir(t["path"], all_records=args.all_records)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:

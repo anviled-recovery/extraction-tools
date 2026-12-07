@@ -58,6 +58,7 @@ Usually not needed — for guided support sessions only:
 | --- | --- |
 | `--dir PATH` | Scan a specific storage directory, skip the menu |
 | `--all` | Extract from every detected installation without prompting |
+| `--all-records` | Emit every locked-vault record version instead of one line per profile |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
 
