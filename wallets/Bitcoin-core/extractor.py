@@ -476,19 +476,23 @@ def scan_file(path):
 
 # ---------------------------------------------------------------- discovery
 
-def candidate_wallet_dirs():
+def candidate_wallet_dirs(roots=None):
     """Existing dirs that may hold Bitcoin Core wallets, best-first."""
     out = []
-    system = platform.system()
-    if system == "Windows":
-        for env in ("APPDATA", "LOCALAPPDATA"):
-            base = os.environ.get(env)
-            if base:
-                out.append(os.path.join(base, "Bitcoin"))
-    elif system == "Darwin":
-        out.append(os.path.expanduser("~/Library/Application Support/Bitcoin"))
+    if roots is not None:
+        out = list(roots)
     else:
-        out.append(os.path.expanduser("~/.bitcoin"))
+        system = platform.system()
+        if system == "Windows":
+            for env in ("APPDATA", "LOCALAPPDATA"):
+                base = os.environ.get(env)
+                if base:
+                    out.append(os.path.join(base, "Bitcoin"))
+        elif system == "Darwin":
+            out.append(os.path.expanduser(
+                "~/Library/Application Support/Bitcoin"))
+        else:
+            out.append(os.path.expanduser("~/.bitcoin"))
 
     dirs = []
     for root in out:
@@ -508,14 +512,29 @@ def candidate_wallet_dirs():
                     if os.path.isdir(sd):
                         dirs.append(sd)
             else:
-                dirs.append(d)
+                dirs.append(os.path.normpath(d))
+                if rel == ".":
+                    # wallets can also sit directly under the datadir
+                    # (<root>\<name>\wallet.dat — walletdir=/ -wallet=
+                    # pointed at the root, live case 2026-12-08)
+                    try:
+                        subs = os.listdir(d)
+                    except OSError:
+                        continue
+                    for name in subs:
+                        sd = os.path.join(d, name)
+                        if os.path.isdir(sd) and name.lower() not in (
+                                "blocks", "chainstate", "wallets",
+                                "testnet3", "signet", "regtest",
+                                "indexes", "database", "node"):
+                            dirs.append(sd)
     return dirs
 
 
-def find_wallet_files():
+def find_wallet_files(roots=None):
     """wallet.dat candidates in the discovered dirs (newest first)."""
     out = []
-    for d in candidate_wallet_dirs():
+    for d in candidate_wallet_dirs(roots=roots):
         p = os.path.join(d, "wallet.dat")
         if os.path.isfile(p):
             out.append({"path": p, "dir": d})
@@ -894,6 +913,19 @@ def self_test():
             f.write(b"NOTADB" + b"\x00" * 600)
         res4 = scan_file(fp)
         assert res4["hashes"] == [] and "not a Berkeley DB" in res4["note"]
+
+    # discovery: wallets directly under the datadir root (no wallets/ dir)
+    import tempfile as _tf2
+    with _tf2.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "asd"))
+        os.makedirs(os.path.join(root, "blocks"))
+        open(os.path.join(root, "asd", "wallet.dat"), "wb").close()
+        open(os.path.join(root, "wallet.dat"), "wb").close()
+        found = {os.path.normpath(f["path"])
+                 for f in find_wallet_files(roots=[root])}
+    assert os.path.join(root, "asd", "wallet.dat") in found, found
+    assert os.path.join(root, "wallet.dat") in found, found
+    assert not any("blocks" in p for p in found), found
 
     print("self-test OK")
 
