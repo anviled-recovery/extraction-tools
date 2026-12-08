@@ -132,6 +132,31 @@ def parse_verifier(raw):
     return blob
 
 
+def _wallet_name(path):
+    """The wallet's display name from its sqlite (SELECT name FROM
+    wallet), read-only; None on any failure."""
+    uri = "file:%s?mode=ro&immutable=1" % path.replace("\\", "/") \
+        .replace(" ", "%20")
+    try:
+        con = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        row = con.execute("SELECT name FROM wallet").fetchone()
+    except sqlite3.Error:
+        row = None
+    finally:
+        con.close()
+    return row[0] if row and row[0] else None
+
+
+def _menu_label(path):
+    """'<filename> (<wallet name>)' for the picker when the name reads."""
+    name = _wallet_name(path)
+    base = os.path.basename(path)
+    return "%s (%s)" % (base, name) if name else base
+
+
 def scan_file(path):
     """-> {'hashes': [...], 'note': str|None} for one she.*.sqlite DB."""
     uri = "file:%s?mode=ro&immutable=1" % path.replace("\\", "/").replace(" ", "%20")
@@ -545,6 +570,9 @@ def self_test():
         assert res["note"] is None and len(res["hashes"]) == 1, res
         assert res["hashes"][0]["hash"] == "$cardano$" + want_blob.hex()
         assert "Test Wallet" in res["hashes"][0]["where"]
+        # picker label: filename + the wallet's display name in parens
+        assert _wallet_name(db) == "Test Wallet"
+        assert _menu_label(db).endswith(" (Test Wallet)"), _menu_label(db)
 
         # layout validation: bad salt length byte
         con = sqlite3.connect(db)
@@ -739,7 +767,7 @@ def main():
                       "and choose Manual — or contact us.")
                 return 1
             options = [("All wallets found", None)] + \
-                      [(os.path.basename(t), None) for t in targets]
+                      [(_menu_label(t), None) for t in targets]
             choice = arrow_select("Select wallet:", options, default=0)
             if choice != 0:
                 targets = [targets[choice - 1]]
