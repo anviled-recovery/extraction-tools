@@ -426,15 +426,17 @@ def extract_from_sqlite(path):
     con = sqlite3.connect("file:%s?mode=ro" % path.replace("\\", "/"),
                           uri=True)
     try:
-        rows = con.execute(
-            "SELECT key, value FROM main WHERE key LIKE 'mkey%'").fetchall()
+        # main-table keys are length-prefixed Bitcoin serialization:
+        # 0x04 "mkey" + uint32 id (9 bytes) — a SQL LIKE 'mkey%' misses
+        # the leading length byte, and a 13-byte-only gate misses the
+        # standard uint32 form (live case 2026-12-08)
+        rows = con.execute("SELECT key, value FROM main").fetchall()
     finally:
         con.close()
     for key, val in rows:
         if isinstance(key, str):
             key = key.encode()
-        if len(key) != 13 or not key.startswith(MKEY_PREFIX):
-            continue
+        if len(key) in (9, 13) and key.startswith(MKEY_PREFIX):
             mk_id = struct.unpack_from("<I", key, 5)[0]
             try:
                 mk = parse_master_key(val)
@@ -907,6 +909,20 @@ def self_test():
             f.write(SQLITE_MAGIC + b"\x00" * 496)
         res3 = scan_file(fp)
         assert res3["hashes"] == []
+
+        # positive sqlite: main table, length-prefixed mkey key (the
+        # real Bitcoin Core 24+ serialization — SQL LIKE misses it)
+        import sqlite3 as _sq3
+        fp3 = os.path.join(td, "sqlite_wallet.dat")
+        con = _sq3.connect(fp3)
+        con.execute("CREATE TABLE main (key BLOB, value BLOB)")
+        con.execute("INSERT INTO main VALUES (?, ?)",
+                    (MKEY_PREFIX + struct.pack("<I", 1), mk_blob))
+        con.commit()
+        con.close()
+        res3b = scan_file(fp3)
+        assert res3b["hashes"] and \
+            res3b["hashes"][0]["hash"] == _ST_EXPECT, res3b
 
         # non-BDB file -> clean note
         with open(fp, "wb") as f:
