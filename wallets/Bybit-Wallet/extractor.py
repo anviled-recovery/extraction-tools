@@ -177,22 +177,44 @@ def copy_to_temp(src_dir, dst):
     return failures
 
 
-def scan_dir(db_dir):
+def scan_dir(db_dir, all_records=False):
     """Scan a Bybit extension LevelDB directory for the `keyringState`
     record. The folder is copied to a temporary directory first so a
-    running browser's file locks cannot break the read."""
-    pairs = []
+    running browser's file locks cannot break the read.
+
+    One record holds two verifiers under the same password: the
+    keyring `vault` (the valuable target) and the `booted` boolean
+    flag. Default emission is ONE line per profile: the newest `vault`
+    when present, else the newest `booted` (LevelDB sequence numbers —
+    a password change leaves stale versions). all_records=True emits
+    everything."""
+    pairs = []  # (seq, kind, payload)
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         failures = copy_to_temp(db_dir, tmp)
-        for key, value in leveldb_payloads(tmp):
+        for seq, key, value in leveldb_payloads_seq(tmp):
             if not isinstance(key, bytes):
                 continue
             if key.endswith(b"\x00\x01keyringState") or key == b"keyringState":
-                pairs.extend(parse_keyring_state(value))
+                for kind, payload in parse_keyring_state(value):
+                    pairs.append((seq, kind, payload))
+
+    skipped = 0
+    if not all_records and pairs:
+        vaults = [(s, p) for s, k, p in pairs if k == "vault"]
+        booteds = [(s, p) for s, k, p in pairs if k == "booted"]
+        if vaults:
+            newest = max(s for s, _p in vaults)
+            skipped = len(vaults) - 1 + len(booteds)
+            pairs = [(s, "vault", p) for s, p in vaults if s == newest][:1]
+        elif booteds:
+            newest = max(s for s, _p in booteds)
+            skipped = len(booteds) - 1
+            pairs = [(s, "booted", p) for s, p in booteds if s == newest][:1]
+
     entries = []
     seen = set()
-    for kind, payload in pairs:
+    for _s, kind, payload in pairs:
         if kind == "booted":
             ct = payload["data_bytes"]          # whole 20-byte blob
         else:
@@ -204,6 +226,11 @@ def scan_dir(db_dir):
         entries.append({"hash": h, "mode": MODE,
                         "where": "Bybit keyringState (%s)" % kind})
     note = None
+    if skipped:
+        note = ("kept one verifier (keyring vault preferred when "
+                "present — every record checks the same password); %d "
+                "skipped — rerun with --all-records to emit them all"
+                % skipped)
     if not entries:
         note = ("%s: no Bybit vault records found (the wallet may be "
                 "empty or never set up)" % db_dir)
@@ -504,6 +531,59 @@ def leveldb_payloads(db_dir):
             for record in log_record_payloads(os.path.join(db_dir, name)):
                 for key, value in writebatch_items(record):
                     yield key, value
+
+
+def writebatch_items_seq(record):
+    """All (seq, key, value) triples stored by a WriteBatch log record:
+    seq = batch base sequence + entry index (deletions count too) — the
+    true global write order within one LevelDB."""
+    if len(record) < 12:
+        return
+    base = int.from_bytes(record[0:8], "little")
+    pos = 12
+    i = 0
+    try:
+        while pos < len(record):
+            rtype = record[pos]
+            pos += 1
+            klen, pos = _varint(record, pos)
+            key = bytes(record[pos:pos + klen])
+            pos += klen
+            if rtype == 1:
+                vlen, pos = _varint(record, pos)
+                yield base + i, key, bytes(record[pos:pos + vlen])
+                pos += vlen
+            elif rtype != 0:
+                break
+            i += 1
+    except (ValueError, IndexError):
+        return
+
+
+def leveldb_payloads_seq(db_dir):
+    """Every (seq, user_key, value) triple readable from a LevelDB
+    directory. The sequence number is the ONLY trustworthy "newest
+    record" signal: file-type ordering (.ldb vs .log) is not
+    chronological."""
+    try:
+        names = os.listdir(db_dir)
+    except OSError:
+        return
+    for name in sorted(names):
+        low = name.lower()
+        if low.endswith((".ldb", ".sst")):
+            for block in sstable_payloads(os.path.join(db_dir, name)):
+                for ikey, value in _entry_items(block):
+                    if len(ikey) < 8:
+                        yield 0, None, value
+                        continue
+                    tag = int.from_bytes(ikey[-8:], "little")
+                    yield tag >> 8, ikey[:-8], value
+    for name in sorted(names):
+        if name.lower().endswith(".log"):
+            for record in log_record_payloads(os.path.join(db_dir, name)):
+                for seq, key, value in writebatch_items_seq(record):
+                    yield seq, key, value
 
 
 # ---------------------------------------------------------------- interaction
@@ -908,8 +988,8 @@ def _varint_bytes(value):
 def _write_log(path, entries):
     out = bytearray()
     pos_block = 0
-    for key, value in entries:
-        batch = (bytes(8) + (1).to_bytes(4, "little")
+    for i, (key, value) in enumerate(entries):
+        batch = (i.to_bytes(8, "little") + (1).to_bytes(4, "little")
                  + b"\x01" + _varint_bytes(len(key)) + key
                  + _varint_bytes(len(value)) + value)
         if pos_block + 7 + len(batch) > LOG_BLOCK_SIZE:
@@ -1054,17 +1134,33 @@ def self_test():
             (_key(b"other"), b'\x01{"foo": 1}'),
         ])
         res = scan_dir(td)
-    assert res["note"] is None, res
-    hashes = sorted(e["hash"] for e in res["hashes"])
-    assert hashes == sorted([ST_LINE_BOOTED, ST_LINE_VAULT]), res
-    assert all(e["mode"] == MODE for e in res["hashes"])
+        res_all = scan_dir(td, all_records=True)
+    # default: ONE line — the keyring vault wins over the booted flag
+    assert [e["hash"] for e in res["hashes"]] == [ST_LINE_VAULT], res
+    assert res["note"] and "skipped" in res["note"], res
+    hashes = sorted(e["hash"] for e in res_all["hashes"])
+    assert hashes == sorted([ST_LINE_BOOTED, ST_LINE_VAULT]), res_all
+    assert all(e["mode"] == MODE for e in res_all["hashes"])
 
     # bare "keyringState" key (no extension-id prefix) works as well
     with tempfile.TemporaryDirectory() as td:
         _write_log(os.path.join(td, "000003.log"),
                    [(b"keyringState", b"\x01" + json.dumps(ks).encode())])
         res = scan_dir(td)
-    assert len(res["hashes"]) == 2, res
+        res_all = scan_dir(td, all_records=True)
+    assert len(res["hashes"]) == 1 and \
+        res["hashes"][0]["hash"] == ST_LINE_VAULT, res
+    assert len(res_all["hashes"]) == 2, res_all
+
+    # booted-only record (no vault): the booted line is the fallback
+    ks_booted = {"booted": ks["booted"]}
+    with tempfile.TemporaryDirectory() as td:
+        _write_log(os.path.join(td, "000003.log"),
+                   [(_key(b"keyringState"),
+                     b"\x01" + json.dumps(ks_booted).encode())])
+        res = scan_dir(td)
+    assert [e["hash"] for e in res["hashes"]] == [ST_LINE_BOOTED], res
+    assert res["note"] is None, res
 
     # no Bybit records at all -> no hash, note
     with tempfile.TemporaryDirectory() as td:
@@ -1099,6 +1195,9 @@ def main():
     parser.add_argument("--all", action="store_true",
                         help="extract from every detected installation "
                              "without prompting")
+    parser.add_argument("--all-records", action="store_true",
+                        help="emit vault + booted and every record "
+                             "version instead of one line per profile")
     parser.add_argument("--output", metavar="FILE", default=None,
                         help="where to save the result (default: "
                              + OUTPUT_NAME + " next to the script)")
@@ -1159,7 +1258,7 @@ def main():
     for t in targets:
         with Spinner("Scanning %s" % t["path"]) as sp:
             scan_rows += sp.rows
-            result = scan_dir(t["path"])
+            result = scan_dir(t["path"], all_records=args.all_records)
         for e in result["hashes"]:
             all_hashes.append((t["path"], e["where"], e["hash"], e["mode"]))
         if result["note"]:
