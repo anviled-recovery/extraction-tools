@@ -133,21 +133,54 @@ def parse_verifier(raw):
 
 
 def _wallet_name(path):
-    """The wallet's display name from its sqlite (SELECT name FROM
-    wallet), read-only; None on any failure."""
-    uri = "file:%s?mode=ro&immutable=1" % path.replace("\\", "/") \
-        .replace(" ", "%20")
+    """The wallet's display name from its sqlite; None on any failure.
+    Reads a COPY of db+-wal+-shm first: a running Daedalus keeps the
+    newest state in the WAL, and a direct ro/immutable read would miss
+    the freshly set wallet name (live case 2026-12-08). Tolerant of
+    schema variants (wallet / wallets / wallet_meta / wallet_metadata)."""
+    import shutil as _sh
+    import tempfile as _tf
+    name = os.path.basename(path)
     try:
-        con = sqlite3.connect(uri, uri=True)
-    except sqlite3.Error:
-        return None
-    try:
-        row = con.execute("SELECT name FROM wallet").fetchone()
-    except sqlite3.Error:
-        row = None
-    finally:
-        con.close()
-    return row[0] if row and row[0] else None
+        with _tf.TemporaryDirectory() as tmp:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    _sh.copy2(path + suffix,
+                              os.path.join(tmp, name + suffix))
+                except OSError:
+                    pass
+            uri = "file:%s?mode=ro" % os.path.join(tmp, name) \
+                .replace("\\", "/").replace(" ", "%20")
+            try:
+                con = sqlite3.connect(uri, uri=True)
+            except sqlite3.Error:
+                return None
+            try:
+                tables = {r[0] for r in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                for cand in ("wallet", "wallets", "wallet_meta",
+                             "wallet_metadata"):
+                    if cand not in tables:
+                        continue
+                    try:
+                        cols = [r[1] for r in con.execute(
+                            "PRAGMA table_info(%s)" % cand)]
+                        if "name" not in cols:
+                            continue
+                        row = con.execute(
+                            "SELECT name FROM %s LIMIT 1"
+                            % cand).fetchone()
+                    except sqlite3.Error:
+                        continue
+                    if row and row[0]:
+                        return row[0]
+            except sqlite3.Error:
+                pass
+            finally:
+                con.close()
+    except OSError:
+        pass
+    return None
 
 
 def _menu_label(path):
