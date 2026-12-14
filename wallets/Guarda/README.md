@@ -67,3 +67,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 Never send the wallet's storage files or the full backup — only the hash line. The hash is seedless by design: it contains the salt and a 16-byte verification fragment, no seed words and no private keys.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

@@ -71,3 +71,5 @@ Usually not needed — for guided support sessions only:
 | `--all-records` | Emit every account of every record version instead of one line per profile |
 | `--output FILE` | Save the result to a custom file |
 | `--self-test` | Verify the output format |
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

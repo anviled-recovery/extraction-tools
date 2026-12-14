@@ -66,3 +66,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 Never send the wallet file itself — only the hash line. The hash is seedless by design: it contains just 48 bytes of verification material (the encrypted protobuf header), no seed words and no private keys.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

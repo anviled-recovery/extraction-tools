@@ -68,3 +68,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 Never send the `.keys` file itself — only the hash line. The hash is the 8-byte iv plus 32 bytes of ciphertext whose plaintext is a constant JSON prefix: it contains **zero secret material**. The encrypted spend key stays on your machine; only after a successful crack is the wallet's password recovered.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

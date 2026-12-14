@@ -63,3 +63,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 Never send the wallet storage itself — only the hash line. The line carries only the KDF salt, the nonce, 32 of the 96 ciphertext bytes and the account public key — which is public information by design (it is the wallet's account key). Nothing in the line can derive addresses or sign transactions: the key halves that make signing possible (`kR` and the chaincode) never leave your machine.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

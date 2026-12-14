@@ -64,3 +64,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 Never send the whole backup file — only the hash line. The line carries iterations, salt, iv and one ciphertext block — a harmless sample that can verify a password but exposes nothing on its own.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

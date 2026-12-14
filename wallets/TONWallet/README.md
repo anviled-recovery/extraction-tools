@@ -73,3 +73,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 Never send the wallet storage itself — only the hash line. Era C lines are just a public KDF verifier; era A/B lines are the KDF salt, the IV and a ciphertext sample (or a small blob with its GCM tag): material that can verify a password but exposes nothing on its own.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

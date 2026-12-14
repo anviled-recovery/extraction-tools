@@ -67,3 +67,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 Never send the wallet storage itself — only the hash line. The line carries KDF parameters, salt, IV and 32 bytes of an encrypted *canary* — it can verify a password but reveals nothing about any real seed.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

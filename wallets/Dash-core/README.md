@@ -70,3 +70,5 @@ Usually not needed — for guided support sessions only:
 ## Security
 
 **Never send the wallet file itself.** The wallet file contains your encrypted keys; the hash contains only the wrapped master key needed to test password candidates. The extracted hash cannot be used to recover your private keys — with or without the password.
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.

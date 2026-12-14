@@ -69,3 +69,5 @@ Usually not needed — for guided support sessions only:
 | `--output FILE` | Save the result to a custom file |
 | `--stock` | Byron-era (pre-2020) mode: scan for `secret.key` files (and wallet backups) and emit stock-hashcat 36700 lines instead of the Shelley-era verifier |
 | `--self-test` | Verify the output format |
+
+Found an error? Email **recovery@anviled.io** — please include the wallet version and/or the year the wallet file was created. Your wallet is not on the list? Write to the same address — we will build it.
